@@ -7,21 +7,21 @@ inconsistent authentication settings fail closed.
 
 ## Top-level keys
 
-| Key                      | Type          | Default                             | Description                                                        |
-| ------------------------ | ------------- | ----------------------------------- | ------------------------------------------------------------------ |
-| `databasePath`           | `string`      | `"data/page-change-checker.sqlite"` | SQLite file path. Created automatically.                           |
-| `network`                | object        | see below                           | Outbound host/IP policy for browser and notification traffic.      |
-| `normalize`              | object        | see below                           | Global text-normalisation settings applied before all comparisons. |
-| `retry`                  | object        | see below                           | Retry strategy for transient failures.                             |
-| `concurrency`            | object        | see below                           | Parallelism limits.                                                |
-| `rateLimit`              | object        | see below                           | Per-host request pacing.                                           |
-| `browser`                | object        | —                                   | Playwright browser and context options.                            |
-| `schedule.intervalHours` | `number`      | `24`                                | Hours between runs when using `npm run schedule`.                  |
-| `login.interactive`      | `boolean`     | `false`                             | Open a visible window when a login wall is detected.               |
-| `login.waitTimeoutMs`    | `number`      | `600000`                            | Milliseconds to wait for manual login (default 10 min).            |
-| `screenshot`             | object        | —                                   | Optional screenshot capture when content changes.                  |
-| `notifications`          | object        | —                                   | Optional notification channels (email, webhooks, Telegram).        |
-| `urls`                   | `UrlConfig[]` | —                                   | Pages to monitor.                                                  |
+| Key                      | Type          | Default                             | Description                                                             |
+| ------------------------ | ------------- | ----------------------------------- | ----------------------------------------------------------------------- |
+| `databasePath`           | `string`      | `"data/page-change-checker.sqlite"` | SQLite file path. Created automatically.                                |
+| `network`                | object        | see below                           | Outbound host/IP policy for browser and notification traffic.           |
+| `normalize`              | object        | see below                           | Global text-normalisation settings applied before all comparisons.      |
+| `retry`                  | object        | see below                           | Retry strategy for transient failures.                                  |
+| `concurrency`            | object        | see below                           | Parallelism limits.                                                     |
+| `rateLimit`              | object        | see below                           | Per-host request pacing.                                                |
+| `browser`                | object        | —                                   | Playwright browser and context options.                                 |
+| `schedule.intervalHours` | `number`      | `24`                                | Hours between runs when using `npm run schedule`.                       |
+| `login.interactive`      | `boolean`     | `false`                             | Open a visible window when a login wall is detected.                    |
+| `login.waitTimeoutMs`    | `number`      | `600000`                            | Milliseconds to wait for manual login (default 10 min).                 |
+| `screenshot`             | object        | —                                   | Optional screenshot capture when content changes.                       |
+| `notifications`          | object        | —                                   | Optional notification channels (email, webhooks, Telegram, ntfy, MQTT). |
+| `urls`                   | `UrlConfig[]` | —                                   | Pages to monitor.                                                       |
 
 Interactive login additionally requires `browser.headless=false` and
 `concurrency.perHost=1`; invalid combinations are rejected. Browser state is
@@ -234,6 +234,8 @@ All channels are opt-in. Set `enabled: true` on each channel to activate it.
 | `email`            | object    | —           | SMTP email channel. See below.                                                |
 | `webhooks`         | array     | `[]`        | HTTP webhook endpoints. See below.                                            |
 | `telegram`         | object    | —           | Telegram Bot API channel. See below.                                          |
+| `ntfy`             | object    | —           | ntfy push notifications. See below.                                           |
+| `mqtt`             | object    | —           | MQTT publish (e.g. Home Assistant, Node-RED). See below.                      |
 
 ### `notifications.email`
 
@@ -279,6 +281,61 @@ Uses the [Telegram Bot API](https://core.telegram.org/bots/api) (`sendMessage`).
 | `botToken`    | `string`  | Bot API token from [@BotFather](https://t.me/BotFather). Keep out of VCS. |
 | `chatId`      | `string`  | Target chat or channel ID. Prefix with `-100` for supergroups/channels.   |
 | `onlyChanges` | `boolean` | Per-channel override for `onlyChanges`. Defaults to the top-level value.  |
+
+### `notifications.ntfy`
+
+Publishes a push notification through [ntfy](https://ntfy.sh) (public server or
+self-hosted). The message lists each changed page and selector; monitored text is
+included according to `contentMode`, and tapping the notification opens the first
+changed page.
+
+| Key        | Type       | Default             | Description                                                      |
+| ---------- | ---------- | ------------------- | ---------------------------------------------------------------- |
+| `enabled`  | `boolean`  | `false`             | Activate ntfy.                                                   |
+| `server`   | `string`   | `"https://ntfy.sh"` | Server base URL.                                                 |
+| `topic`    | `string`   | —                   | Topic name (1-64 letters, digits, `-`, `_`). Treat it as secret. |
+| `token`    | `string`   | —                   | Access token for protected topics. Keep out of VCS.              |
+| `title`    | `string`   | change count        | Notification title.                                              |
+| `priority` | `number`   | `3`                 | 1 (min) to 5 (max).                                              |
+| `tags`     | `string[]` | `[]`                | ntfy tags / emoji shortcodes such as `"eyes"`.                   |
+
+On the public `ntfy.sh` server anyone who knows the topic name can read it, so use
+a long random topic or a token-protected topic.
+
+### `notifications.mqtt`
+
+Publishes one JSON message per run to an MQTT 3.1.1 broker (Mosquitto, Home
+Assistant, Node-RED, …). The built-in client has no extra dependencies.
+
+| Key        | Type      | Default | Description                                                   |
+| ---------- | --------- | ------- | ------------------------------------------------------------- |
+| `enabled`  | `boolean` | `false` | Activate MQTT.                                                |
+| `url`      | `string`  | —       | `mqtt://host[:1883]` or `mqtts://host[:8883]` (TLS).          |
+| `topic`    | `string`  | —       | Topic to publish to (no `+`/`#` wildcards).                   |
+| `username` | `string`  | —       | Broker user name.                                             |
+| `password` | `string`  | —       | Broker password. Keep out of VCS (use `${ENV_VAR}`).          |
+| `qos`      | `0`\|`1`  | `1`     | `1` waits for the broker's acknowledgement.                   |
+| `retain`   | `boolean` | `false` | Ask the broker to keep the last message for new subscribers.  |
+| `clientId` | `string`  | random  | Client identifier (letters, digits, `-`, `_`, `.`; up to 64). |
+
+Payload:
+
+```json
+{
+  "source": "page-change-checker",
+  "at": "2026-01-01T12:00:00.000Z",
+  "changedPages": 1,
+  "changes": [
+    {
+      "url": "https://example.com/team",
+      "tags": ["example"],
+      "targets": [{ "name": "Team", "cssPath": "#main", "oldContent": null, "newContent": null }]
+    }
+  ]
+}
+```
+
+`oldContent`/`newContent` follow `contentMode` (`null` in the default summary mode).
 
 Notification URLs and errors are sanitized, local screenshot paths are never
 sent, and generic webhook results follow `contentMode`. SMTP transport disables

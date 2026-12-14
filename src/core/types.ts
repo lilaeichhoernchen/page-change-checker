@@ -206,6 +206,34 @@ export interface TelegramConfig {
   onlyChanges: boolean;
 }
 
+export interface NtfyConfig {
+  enabled: boolean;
+  /** ntfy server base URL; JSON messages are POSTed to it. Default `https://ntfy.sh`. */
+  server: string;
+  topic: string;
+  /** Optional access token for protected topics or self-hosted servers. */
+  token?: string;
+  /** Optional title; defaults to a change count. */
+  title?: string;
+  /** ntfy priority 1 (min) to 5 (max). Default 3. */
+  priority: 1 | 2 | 3 | 4 | 5;
+  tags: string[];
+}
+
+export interface MqttConfig {
+  enabled: boolean;
+  /** Broker URL: `mqtt://host[:1883]` or `mqtts://host[:8883]`. */
+  url: string;
+  topic: string;
+  username?: string;
+  password?: string;
+  /** 0 = fire and forget, 1 = broker acknowledges (PUBACK). Default 1. */
+  qos: 0 | 1;
+  retain: boolean;
+  /** Optional MQTT client ID; a random one is used by default. */
+  clientId?: string;
+}
+
 export interface NotificationsConfig {
   /** When true (default), only dispatch notifications when at least one change was detected. */
   onlyChanges: boolean;
@@ -222,6 +250,8 @@ export interface NotificationsConfig {
   email?: EmailConfig;
   webhooks: WebhookConfig[];
   telegram?: TelegramConfig;
+  ntfy?: NtfyConfig;
+  mqtt?: MqttConfig;
 }
 
 export interface AppConfig {

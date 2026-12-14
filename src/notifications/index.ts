@@ -4,6 +4,8 @@ import { endpointLabel, sanitizeMessage } from '../core/redact.js';
 import type { NetworkPolicyConfig, NotificationsConfig, UrlScrapeResult } from '../core/types.js';
 
 import { sendEmail } from './email.js';
+import { parseBrokerUrl, sendMqtt } from './mqtt.js';
+import { sendNtfy } from './ntfy.js';
 import { sendTelegram } from './telegram.js';
 import { sendWebhook } from './webhook.js';
 
@@ -70,6 +72,32 @@ export async function notify(
         'telegram',
         'https://api.telegram.org',
         () => sendTelegram(results, config.telegram!, delivery),
+        logger,
+        failures
+      )
+    );
+  }
+
+  if (config.ntfy?.enabled) {
+    const ntfy = config.ntfy;
+    tasks.push(
+      dispatch(
+        'ntfy',
+        endpointLabel(ntfy.server),
+        () => sendNtfy(results, ntfy, delivery),
+        logger,
+        failures
+      )
+    );
+  }
+
+  if (config.mqtt?.enabled) {
+    const mqtt = config.mqtt;
+    tasks.push(
+      dispatch(
+        'mqtt',
+        `${parseBrokerUrl(mqtt.url).host}`,
+        () => sendMqtt(results, mqtt, delivery),
         logger,
         failures
       )

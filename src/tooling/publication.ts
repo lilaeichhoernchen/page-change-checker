@@ -19,6 +19,7 @@ const allowedHosts = new Set([
   'img.shields.io',
   'nodejs.org',
   'nodemailer.com',
+  'ntfy.sh',
   'opencollective.com',
   'registry.npmjs.org',
   'schema.org',

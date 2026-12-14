@@ -248,6 +248,49 @@ const notificationsSchema = z.strictObject({
       chatId: z.string().min(1).max(1000),
       onlyChanges: z.boolean().default(true)
     })
+    .optional(),
+  ntfy: z
+    .strictObject({
+      enabled: z.boolean().default(false),
+      server: httpUrlSchema.default('https://ntfy.sh'),
+      topic: z
+        .string()
+        .regex(/^[-_A-Za-z0-9]{1,64}$/u, { error: 'must be 1-64 letters, digits, - or _' }),
+      token: z.string().min(1).max(1000).optional(),
+      title: z.string().min(1).max(250).optional(),
+      priority: z
+        .union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)])
+        .default(3),
+      tags: z
+        .array(z.string().regex(/^[-_A-Za-z0-9+]{1,64}$/u))
+        .max(10)
+        .default([])
+    })
+    .optional(),
+  mqtt: z
+    .strictObject({
+      enabled: z.boolean().default(false),
+      url: z
+        .url({ protocol: /^mqtts?$/u })
+        .refine((value) => !new URL(value).username && !new URL(value).password, {
+          error: 'must not contain credentials; use username and password'
+        }),
+      topic: z
+        .string()
+        .min(1)
+        .max(1024)
+        .refine((value) => !/[#+\0]/u.test(value), {
+          error: 'must not contain MQTT wildcards or NUL'
+        }),
+      username: z.string().min(1).max(1000).optional(),
+      password: z.string().min(1).max(10000).optional(),
+      qos: z.union([z.literal(0), z.literal(1)]).default(1),
+      retain: z.boolean().default(false),
+      clientId: z
+        .string()
+        .regex(/^[-_.A-Za-z0-9]{1,64}$/u)
+        .optional()
+    })
     .optional()
 });
 

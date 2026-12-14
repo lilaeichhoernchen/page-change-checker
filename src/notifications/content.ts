@@ -56,6 +56,22 @@ export function prepareNotificationResults(
   }));
 }
 
+/** Plain-text change summary shared by push channels (ntfy). */
+export function changeSummaryText(results: UrlScrapeResult[]): string {
+  const changed = results.filter((r) => r.targets.some((t) => t.changed === true));
+  if (changed.length === 0) return 'page-change-checker: no changes detected';
+  return changed
+    .map((result) => {
+      const lines = [result.url];
+      for (const target of result.targets.filter((t) => t.changed === true)) {
+        lines.push(`• ${target.name ?? target.cssPath}`);
+        if (target.newContent) lines.push(`  ${target.newContent}`);
+      }
+      return lines.join('\n');
+    })
+    .join('\n\n');
+}
+
 function limitContent(content: string | null, options: NotificationContentOptions): string | null {
   switch (options.contentMode) {
     case 'summary':

@@ -222,7 +222,7 @@ Data flow on each run:
 - [x] Secret redaction, exact `${ENV_VAR}` references, bounded notification payloads, and delivery timeouts
 - [x] SQLite snapshot storage — no external service, no cloud dependency
 - [x] Unified diff output when content changes
-- [x] Email, webhook (Slack / Discord / Teams / generic), and Telegram notifications for detected changes
+- [x] Email, webhook (Slack / Discord / Teams / generic), Telegram, ntfy and MQTT notifications for detected changes
 - [x] Optional screenshot capture when content changes (`screenshot.onChange`)
 - [x] Scheduler with configurable interval (`schedule.intervalHours`)
 - [x] `initialLastContent` baseline — seed a known value without a live scrape
@@ -289,6 +289,8 @@ Copy `config.example.json` to `config.json` and edit it. The file is validated o
 | `notifications.email`            | object     | —                                   | SMTP email settings. Set `enabled: true` to activate.                               |
 | `notifications.webhooks`         | array      | `[]`                                | List of webhook endpoints (Slack, Discord, Teams, or generic JSON).                 |
 | `notifications.telegram`         | object     | —                                   | Telegram bot settings. Set `enabled: true` to activate.                             |
+| `notifications.ntfy`             | object     | —                                   | ntfy push notifications. See docs/configuration.md.                                 |
+| `notifications.mqtt`             | object     | —                                   | MQTT 3.1.1 publish. See docs/configuration.md.                                      |
 | `urls`                           | array      | —                                   | List of pages to monitor. See table below.                                          |
 
 ### PostgreSQL CLI storage
@@ -493,6 +495,8 @@ src/
     email.ts       SMTP email via nodemailer
     webhook.ts     HTTP webhooks (Slack, Discord, Teams, generic JSON)
     telegram.ts    Telegram Bot API
+    ntfy.ts        ntfy push notifications
+    mqtt.ts        Dependency-free MQTT 3.1.1 publisher
   core/
     types.ts       Shared TypeScript interfaces
     errors.ts      Structured error types (NavigationTimeout, Http, SelectorMissing…)
@@ -578,7 +582,7 @@ Out of scope by design:
 - No distributed worker pool or message queue
 - No cloud deployment (though see [docs/operations.md](docs/operations.md) for systemd / launchd setup)
 
-Notifications (email, webhooks, Telegram) are included, but they are opt-in and not the primary interface — the tool is designed to be run from the command line and piped into whatever alerting pipeline you already have. If you need a web dashboard or distributed workers, use this project as a starting point.
+Notifications (email, webhooks, Telegram, ntfy, MQTT) are included, but they are opt-in and not the primary interface — the tool is designed to be run from the command line and piped into whatever alerting pipeline you already have. If you need a web dashboard or distributed workers, use this project as a starting point.
 
 ---
 
