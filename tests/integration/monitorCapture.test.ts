@@ -92,7 +92,8 @@ describe('actual production browser orchestration', () => {
     const options = {
       navigate: async () => {
         navigations++;
-        await page.setContent(`<title>Account</title><main>${text}</main>`);
+        // Large glyphs keep the change above the sampled-area threshold regardless of system fonts.
+        await page.setContent(`<title>Account</title><main style="font-size:64px">${text}</main>`);
         return 200;
       },
       authenticate: () => null,

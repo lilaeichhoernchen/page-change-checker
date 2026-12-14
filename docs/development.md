@@ -4,8 +4,8 @@
 
 | Tool                  | Minimum version         | Install                                       |
 | --------------------- | ----------------------- | --------------------------------------------- |
-| Node.js               | 22                      | [nodejs.org](https://nodejs.org/)             |
-| npm                   | bundled with Node.js 22 | —                                             |
+| Node.js               | 24                      | [nodejs.org](https://nodejs.org/)             |
+| npm                   | bundled with Node.js 24 | —                                             |
 | Chromium (Playwright) | any recent              | `npx playwright install chromium --with-deps` |
 
 ## First-time setup
@@ -164,6 +164,11 @@ Never publish internal/private refs with `--mirror`.
 - All imports of project files must use the **`.js` extension** (even for `.ts` sources), per NodeNext ESM requirements.
 - `rootDir: "."`, `outDir: "dist"` — both `src/` and `tests/` compile under the same root.
 - Strict mode is enabled. No `any` without an explicit justification comment.
+- `npm run build` compiles and type-checks with **TypeScript 7** (the `typescript7` alias of
+  `typescript@7`). The `typescript` dependency is the official TypeScript 6 API package
+  (`@typescript/typescript6`) because typescript-eslint still needs the JavaScript compiler
+  API, which TypeScript 7 no longer ships. Remove the alias once typescript-eslint supports
+  TypeScript 7.
 
 ## Adding a new feature
 

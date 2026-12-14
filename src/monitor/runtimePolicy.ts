@@ -386,7 +386,7 @@ export async function firstVisibleTextMarker(page: Page, markers: string[]) {
       await page
         .getByText(String(marker), { exact: true })
         .first()
-        .isVisible({ timeout: 500 })
+        .isVisible()
         .catch(() => false)
     ) {
       return String(marker);
@@ -404,7 +404,7 @@ export async function dismissCookieConsent(page: Page) {
   ];
   for (const selector of selectors) {
     const button = page.locator(selector).first();
-    if (await button.isVisible({ timeout: 500 }).catch(() => false)) {
+    if (await button.isVisible().catch(() => false)) {
       await button.click({ timeout: 2_000 }).catch(() => undefined);
       return;
     }

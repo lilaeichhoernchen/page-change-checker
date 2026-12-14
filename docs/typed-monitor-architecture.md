@@ -2,7 +2,7 @@
 
 The local scheduler now has a TypeScript entry point, `src/monitor/local.ts`.
 Build with `npm run build`, then use `npm run monitor -- --monitor-root <private-directory>`.
-Node.js 22 or newer is required. The compiler rejects implicit `any`, unchecked
+Node.js 24 or newer is required. The compiler rejects implicit `any`, unchecked
 JavaScript inputs, missing returns, switch fallthrough and missing override markers;
 it does not emit a build when type checking fails. Type-aware ESLint also rejects
 unsafe values and unhandled promises. Persisted JSON is validated with Zod.

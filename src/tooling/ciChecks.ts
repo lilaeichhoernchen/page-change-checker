@@ -66,7 +66,7 @@ export function checkPaths(paths: string[]) {
   }
 }
 export function checkNodeVersion(version: string) {
-  if (Number(version.split('.')[0]) < 22) throw new Error('Node.js 22 or newer is required');
+  if (Number(version.split('.')[0]) < 24) throw new Error('Node.js 24 or newer is required');
 }
 export function checkCiConfiguration(root = process.cwd()) {
   checkNodeVersion(process.versions.node);

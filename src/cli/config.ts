@@ -23,9 +23,9 @@ const regexSchema = z
   .string()
   .min(1)
   .max(1000)
-  .refine(isValidRegex, { message: 'must be a valid regular expression' })
+  .refine(isValidRegex, { error: 'must be a valid regular expression' })
   .refine((pattern) => safeRegex(pattern), {
-    message: 'must not contain a potentially catastrophic regular expression'
+    error: 'must not contain a potentially catastrophic regular expression'
   });
 const headerNameSchema = z
   .string()
@@ -36,14 +36,14 @@ const headerValueSchema = z
   .string()
   .max(8192)
   .refine((value) => !/[\r\n]/u.test(value), {
-    message: 'must not contain CR or LF characters'
+    error: 'must not contain CR or LF characters'
   });
 const hostPatternSchema = z
   .string()
   .min(1)
   .regex(/^(\*\.)?([a-z0-9-]+\.)*[a-z0-9-]+$/i, 'must be a hostname or *.example.com');
 const httpUrlSchema = z.url().refine(isSafeConfiguredUrl, {
-  message: 'must use http or https and must not contain embedded credentials'
+  error: 'must use http or https and must not contain embedded credentials'
 });
 
 const normalizeSchema = z.strictObject({
@@ -90,7 +90,7 @@ const rateLimitSchema = z
       .default(2000)
   })
   .refine((value) => value.maxDelayMs >= value.minDelayMs, {
-    message: 'maxDelayMs must be greater than or equal to minDelayMs',
+    error: 'maxDelayMs must be greater than or equal to minDelayMs',
     path: ['maxDelayMs']
   });
 
@@ -135,7 +135,7 @@ const browserSchema = z.strictObject({
     .refine(
       (headers) =>
         Object.keys(headers).every((header) => !FORBIDDEN_CUSTOM_HEADERS.has(header.toLowerCase())),
-      { message: 'contains a forbidden transport-level HTTP header' }
+      { error: 'contains a forbidden transport-level HTTP header' }
     )
     .default({
       'Accept-Language': 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7'
@@ -209,7 +209,7 @@ const notificationsSchema = z.strictObject({
           .string()
           .min(1)
           .max(253)
-          .refine(isValidHost, { message: 'must be a valid hostname or IP address' }),
+          .refine(isValidHost, { error: 'must be a valid hostname or IP address' }),
         port: z.number().int().positive().max(65535).default(587),
         secure: z.boolean().default(false),
         auth: z
@@ -234,7 +234,7 @@ const notificationsSchema = z.strictObject({
               Object.keys(headers).every(
                 (header) => !FORBIDDEN_CUSTOM_HEADERS.has(header.toLowerCase())
               ),
-            { message: 'contains a forbidden transport-level HTTP header' }
+            { error: 'contains a forbidden transport-level HTTP header' }
           )
           .default({})
       })

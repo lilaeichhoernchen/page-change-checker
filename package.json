@@ -5,10 +5,10 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node node_modules/typescript7/bin/tsc -p tsconfig.json",
     "start": "node dist/src/cli/index.js run",
     "monitor": "node dist/src/monitor/local.js",
     "dev": "tsx src/cli/index.ts",
@@ -33,31 +33,32 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "better-sqlite3": "^12.10.0",
-    "commander": "^14.0.3",
+    "better-sqlite3": "^12.11.1",
+    "commander": "^15.1.0",
     "diff": "^9.0.0",
-    "ipaddr.js": "^2.4.0",
-    "nodemailer": "^10.6.0",
-    "playwright": "^1.51.1",
-    "safe-regex2": "^5.1.1",
+    "ipaddr.js": "^2.5.0",
+    "nodemailer": "^10.6.7",
+    "playwright": "^1.66.0",
+    "safe-regex2": "^5.1.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.51.1",
+    "@playwright/test": "^1.66.0",
     "@types/better-sqlite3": "^7.6.13",
-    "@types/node": "^22.20.1",
-    "@types/nodemailer": "^8.0.1",
-    "@vitest/coverage-v8": "^4.1.10",
-    "eslint": "^10.4.0",
-    "eslint-plugin-import-x": "^4.8.0",
+    "@types/node": "^24.19.5",
+    "@types/nodemailer": "^8.0.2",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-import-x": "^4.20.2",
     "husky": "^9.1.7",
     "jiti": "^2.7.0",
-    "prettier": "^3.5.3",
-    "tsx": "^4.23.1",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.26.1",
-    "vitest": "^4.1.10",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.76.0",
+    "typescript7": "npm:typescript@^7.0.2",
+    "vitest": "^5.1.2",
     "yaml": "2.9.1"
   }
 }

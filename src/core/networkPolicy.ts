@@ -73,7 +73,7 @@ export class NetworkGuard {
     try {
       addresses =
         ipVersion === 0
-          ? await lookup(hostname, { all: true, verbatim: true }).then((rows) =>
+          ? await lookup(hostname, { all: true, order: 'verbatim' }).then((rows) =>
               rows.map((row) => row.address)
             )
           : [hostname];

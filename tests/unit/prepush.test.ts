@@ -47,8 +47,8 @@ it('validates only non-deletion main updates and rejects malformed or unrelated 
   ).toThrow('Multiple');
 });
 it('checks Node, filename case, strict YAML, action pins and package-lock consistency', () => {
-  expect(() => checkNodeVersion('20.0.0')).toThrow('22');
-  checkNodeVersion('22.0.0');
+  expect(() => checkNodeVersion('22.0.0')).toThrow('24');
+  checkNodeVersion('24.0.0');
   expect(() => checkPaths(['src/A.ts', 'src/a.ts'])).toThrow('collide');
   checkPaths(['src/a.ts', 'src/b.ts']);
   checkYaml('a: 1\nb: 2');

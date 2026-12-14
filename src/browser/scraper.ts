@@ -661,7 +661,7 @@ async function dismissCookieConsent(page: Page, config: AppConfig): Promise<void
   for (const cssSelector of config.browser.cookieConsent.cssSelectors) {
     const locator = page.locator(cssSelector).first();
     try {
-      if ((await locator.count()) > 0 && (await locator.isVisible({ timeout: 500 }))) {
+      if ((await locator.count()) > 0 && (await locator.isVisible())) {
         await locator.click({ timeout: config.browser.cookieConsent.timeoutMs });
         return;
       }
@@ -673,7 +673,7 @@ async function dismissCookieConsent(page: Page, config: AppConfig): Promise<void
   const buttonName = new RegExp(config.browser.cookieConsent.buttonTextRegex, 'iu');
   const button = page.getByRole('button', { name: buttonName }).first();
   try {
-    if ((await button.count()) > 0 && (await button.isVisible({ timeout: 500 }))) {
+    if ((await button.count()) > 0 && (await button.isVisible())) {
       await button.click({ timeout: config.browser.cookieConsent.timeoutMs });
     }
   } catch {
