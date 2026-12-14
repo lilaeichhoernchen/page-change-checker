@@ -16,11 +16,15 @@ by comparison and confirmation. A rule change rebaselines only that rule.
 Check, confirmed content event and immutable accepted baseline revisions commit
 atomically. The CLI selector baseline and event also share one transaction.
 Unprojected events recover regardless of the current page. Frozen mail and stable
-Message-IDs are delivered through renewed, expiring SQLite claims shared by health
-and normal senders. Recipients are independently acknowledged. A crash after SMTP
+Message-IDs are delivered through renewed, expiring claims in the selected backend,
+shared by health and normal senders. Recipients are independently acknowledged. A crash after SMTP
 acceptance but before acknowledgement can still duplicate a message: this is
 at-least-once delivery, not exactly once. Acceptance is not proof of inbox receipt.
 Permanent payload rejection is visible quarantine; shared outages back off.
+An idle outbox does not invoke the SMTP credential helper. Individual delivery
+failures stay in the local journal and diagnostics. The watchdog uses a missed
+digest, aged backlog or quarantine as its alert signal, rather than a single
+transient failure.
 
 ## Daily policy and coverage
 
@@ -38,11 +42,21 @@ fully validated success and latest content/progress event are separate.
 The local watchdog uses per-target coverage and aged delivery/history queues.
 Never-attempted/never-successful configured targets cannot fall out of its metrics.
 Stopped/stale tasks can restart; unavailable site content alone does not trigger
-browser restarts. Component doctor checks browser launch, encrypted credentials,
+a task restart. A browser startup timeout gets one retry within the run budget;
+if it still fails, authentication was not attempted. The monitor bounds how long
+it waits for a browser profile to close and continues if cleanup takes longer.
+Component doctor checks browser launch, encrypted credentials,
 tasks, storage/free space, no-send SMTP TLS/authentication and native PostgreSQL
 client/server/password-file connectivity. A same-PC watchdog cannot detect that
 PC being off: independent NAS/Prometheus observation remains opt-in and no
 external heartbeat destination is enabled by default.
+
+Start the optional read-only metrics listener with
+`npx tsx src/monitor/local.ts --serve-metrics 9464`.
+It binds to loopback only, reads the existing health snapshot, and exports
+aggregate Prometheus metrics without target identifiers. It does not start
+automatically. For a NAS collector, arrange a secured local forwarding path
+explicitly; don't expose the listener directly.
 
 ## Rule coverage
 
@@ -70,6 +84,23 @@ it is never fabricated from full-page text. The legacy `replayText` helper remai
 a conservative line-filter experiment, not full replay. Offline replay does not
 navigate, log in, advance baselines, insert history or send mail.
 
+The local monitor's `--replay` command streams the last seven days into
+`reports/replay-evidence.json` in the private monitor directory. It uses a read-only
+journal connection and leaves the prior file intact if export fails.
+The separate `--replay-rules <proposed-rules.json>` command pages the whole
+journal and compares original and proposed rules in capture order. It retains
+the rolling baselines across pages, lists expired or missing archives separately,
+and replaces `reports/rule-replay.json` only when the comparison completes.
+Neither replay command takes the monitor's writer lock.
+
+Add `--replay-summary-only` to write the smaller `reports/rule-replay-summary.json`
+without replacing the full report or copying page text and evidence into the
+summary. Counts are by target and rule ID. Added or suppressed alerts require
+confirmed outcomes on both sides; a removed rule or an inconclusive capture is
+counted separately.
+Use `--replay-target <configured-target-id>` to compare rules for one target.
+Its report has a separate filename, and other targets are excluded at the database.
+
 Native PostgreSQL samples/events are permanent. A local durable spool drains
 independently, chronologically and idempotently, with append-only queued,
 attempted, failed/rejected and committed outcomes. Daily activity is distinct from
@@ -82,7 +113,7 @@ and timezone offsets when graphing a repeated DST hour.
 
 Evidence uses content IDs and explicit capture/expiry metadata. PNG retention is
 configurable locally; current baselines/statistics are not pruned with screenshots.
-Delivered mail bodies are compressed outside SQLite after seven days; delivery
+Delivered mail bodies are archived outside the journal after seven days; delivery
 lookups query compact metadata, not historical image payloads. Email evidence has
 target-labelled CID images and a portable HTML attachment containing image bytes.
 The append-only journal retains text/input observations and baseline definitions;
@@ -118,8 +149,10 @@ Run `npm run verify`. Synthetic scenarios exercise the deployed coordinator and
 browser paths, login recovery, delayed images, 200 shells, 403/503, one-row changes,
 unstable candidates, restart recovery, concurrent claims, poisoned mail, independent
 history draining, daily-target reporting, state replacement and stopped-task health.
-The opt-in PostgreSQL regression uses TEMP tables only, including atomic rollback,
-idempotency and daily-activity intervals. All four global V8 minimums remain 81%.
+The opt-in PostgreSQL tests use temporary tables, rollback-only schemas, or a uniquely
+named CLI fixture schema removed at the end of the test. They exercise import,
+atomic rollback, idempotency, and daily-activity intervals. All four global V8
+minimums remain 81%.
 Browser-evaluated functions also require browser assertions because Node coverage
 cannot measure their execution in Chromium. Mandatory Sonar gate success is a
 separate release requirement; failed/unavailable scanning is not a green gate.

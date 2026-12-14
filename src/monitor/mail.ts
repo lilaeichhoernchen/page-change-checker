@@ -3,13 +3,22 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { diffLines, diffWordsWithSpace } from 'diff';
 
+import { safeDiscussionUrl } from './discussion.js';
 import { dailyDiagnostics, dayKey } from './journal.js';
-import type { CheckRecord, MonitorJournal } from './journal.js';
+import type { CheckRecord, ContentEvent } from './journal.js';
+import type { MailJournal } from './mailJournal.js';
 import { periodSummary, renderPeriodSummary, renderReportOverview } from './period.js';
 import type { PeriodTarget } from './period.js';
 function describeAlert(alert: NonNullable<EvidenceResult['alerts']>[number]) {
   const rows = alert.rowChanges ? '\nRow changes:\n' + JSON.stringify(alert.rowChanges) : '';
   return `${alert.message}: ${alert.observed}${rows}`;
+}
+
+function discussionLinks(alert: NonNullable<EvidenceResult['alerts']>[number]) {
+  return (alert.discussionLinks ?? []).flatMap((link) => {
+    const url = safeDiscussionUrl(link.url);
+    return url ? [{ kind: link.kind, url }] : [];
+  });
 }
 
 function imagePresentation(changed: boolean, recovered: boolean, index: number) {
@@ -48,7 +57,8 @@ export interface EvidenceResult {
   alerts?: {
     message: string;
     observed: string;
-    textDiff?: { oldText: string | null; newText: string };
+    textDiff?: { oldText: string | null; newText: string; activity?: true };
+    discussionLinks?: { kind: 'post' | 'reply'; url: string }[];
     rowChanges?: unknown;
   }[];
   screenshotPath?: string | null;
@@ -130,33 +140,61 @@ export function renderTextChangeDiff(oldText: string | null | undefined, newText
 
 /** Shared production email assembly: recovered events, complete coverage, frozen
  * labelled inline evidence and one independently acknowledged recipient each. */
-export function projectMonitorMail(
-  journal: MonitorJournal,
-  options: {
-    targets: PeriodTarget[];
-    checks: CheckRecord[];
-    recipients: string[];
-    subjectPrefix: string;
-    since: string;
-    now: string;
-    dailyDate?: string;
-    sendEvents: boolean;
+type MailProjectionOptions = {
+  targets: PeriodTarget[];
+  checks: CheckRecord[];
+  recipients: string[];
+  subjectPrefix: string;
+  since: string;
+  now: string;
+  dailyDate?: string;
+  sendEvents: boolean;
+};
+
+export async function projectMonitorMail(journal: MailJournal, options: MailProjectionOptions) {
+  const events = (await journal.unprojectedEvents('email')).filter((e) => e.kind === 'content');
+  const sites = new Map<string, typeof events>();
+  for (const event of events) {
+    let site = 'unknown site';
+    try {
+      site = new URL((event.payload as EvidenceResult).url).hostname || site;
+    } catch {
+      /* Legacy event. */
+    }
+    const group = sites.get(site) ?? [];
+    group.push(event);
+    sites.set(site, group);
   }
+  let count = 0;
+  if (options.sendEvents) {
+    for (const [site, group] of sites)
+      count += await projectMailBatch(journal, { ...options, dailyDate: undefined }, group, site);
+  }
+  if (options.dailyDate)
+    count += await projectMailBatch(journal, options, options.sendEvents ? [] : events);
+  return count;
+}
+
+async function projectMailBatch(
+  journal: MailJournal,
+  options: MailProjectionOptions,
+  events: ContentEvent[],
+  site?: string
 ) {
-  const events = journal.unprojectedEvents('email').filter((e) => e.kind === 'content');
-  if (!options.dailyDate && (!options.sendEvents || !events.length)) return 0;
+  const pages = new Set(events.map((event) => event.target)).size;
+  const heading = site ? `${site}: ${pages} changed ${pages === 1 ? 'page' : 'pages'}` : '';
   const batch = options.dailyDate
     ? `daily:${options.dailyDate}`
     : `changes:${digest(events.map((e) => e.id))}`;
   const ids = options.recipients.map((recipient) => `${batch}:${digest(recipient).slice(0, 16)}`);
   // Never route newly recovered events into a previously frozen daily payload.
-  if (ids.some((id) => journal.hasMail(id))) return 0;
+  for (const id of ids) if (await journal.hasMail(id)) return 0;
   const summaries = periodSummary(
     options.targets,
     options.checks,
     options.since,
     options.now,
-    journal.events('1970-01-01', options.now)
+    await journal.events('1970-01-01', options.now)
   );
   const diagnostics = options.dailyDate
     ? dailyDiagnostics(options.checks, options.now)
@@ -191,7 +229,13 @@ export function projectMonitorMail(
     (result.alerts ?? [])
       .map((a) =>
         a.textDiff
-          ? renderTextChangeDiff(a.textDiff.oldText, a.textDiff.newText).text
+          ? [
+              a.textDiff.activity ? a.observed : '',
+              renderTextChangeDiff(a.textDiff.oldText, a.textDiff.newText).text,
+              ...discussionLinks(a).map(({ kind, url }) => `Open ${kind}: ${url}`)
+            ]
+              .filter(Boolean)
+              .join('\n')
           : describeAlert(a)
       )
       .join('\n');
@@ -199,7 +243,13 @@ export function projectMonitorMail(
     (result.alerts ?? [])
       .map((a) =>
         a.textDiff
-          ? renderTextChangeDiff(a.textDiff.oldText, a.textDiff.newText).html
+          ? (a.textDiff.activity ? `<p>${escape(a.observed)}</p>` : '') +
+            renderTextChangeDiff(a.textDiff.oldText, a.textDiff.newText).html +
+            discussionLinks(a)
+              .map(
+                ({ kind, url }) => `<p><a href="${escape(url)}">Open new ${escape(kind)}</a></p>`
+              )
+              .join('')
           : `<pre>${escape(describeAlert(a))}</pre>`
       )
       .join('');
@@ -238,10 +288,15 @@ export function projectMonitorMail(
       })
       .join('');
     const action = diagnosticAction(changed, recovered, summary?.action);
+    const showPageText = !result.alerts?.some((alert) => alert.textDiff?.activity);
+    const pageText = showPageText ? `\nCaptured page text:\n${result.text ?? ''}` : '';
+    const pageHtml = showPageText
+      ? `<p>Captured page text</p><pre>${escape(result.text ?? '')}</pre>`
+      : '';
     return {
       changed,
-      text: `${changed ? 'Confirmed page change' : diagnosticLabel}\n${result.title ?? result.label}\n${result.url}\n${action}\n${conditionText(result)}\n${result.error ?? result.warnings?.join('; ') ?? ''}\nCaptured page text:\n${result.text ?? ''}`,
-      html: `<h2>${changed ? 'Confirmed page change' : diagnosticLabel}</h2><h3>${escape(result.title || result.label)}</h3><p><a href="${escape(result.url)}">${escape(result.label)}</a> — ${escape(result.status)}</p><p>${escape(action)}</p>${conditionHtml(result)}${imageHtml}<p>${escape(result.error ?? result.warnings?.join('; ') ?? '')}</p><p>Captured page text</p><pre>${escape(result.text ?? '')}</pre>`
+      text: `${changed ? 'Confirmed page change' : diagnosticLabel}\n${result.title ?? result.label}\n${result.url}\n${action}\n${conditionText(result)}\n${result.error ?? result.warnings?.join('; ') ?? ''}${pageText}`,
+      html: `<h2>${changed ? 'Confirmed page change' : diagnosticLabel}</h2><h3>${escape(result.title || result.label)}</h3><p><a href="${escape(result.url)}">${escape(result.label)}</a> — ${escape(result.status)}</p><p>${escape(action)}</p>${conditionHtml(result)}${imageHtml}<p>${escape(result.error ?? result.warnings?.join('; ') ?? '')}</p>${pageHtml}`
     };
   });
   const details = sections
@@ -252,8 +307,10 @@ export function projectMonitorMail(
     .filter((s) => !s.changed)
     .map((s) => s.html)
     .join('');
-  const metrics = journal.queueHealth(options.now);
-  const storage = journal.storageRecords(options.since, options.now);
+  const [metrics, storage] = await Promise.all([
+    journal.queueHealth(options.now),
+    journal.storageRecords(options.since, options.now)
+  ]);
   const failures = [
     ...new Map(
       storage.filter((s) => ['failed', 'rejected'].includes(s.outcome)).map((s) => [s.sample, s])
@@ -278,7 +335,7 @@ export function projectMonitorMail(
       const diagnostics = r.diagnostics
         .map((d) => `${d.at}: ${d.message}${d.recovered ? ' (recovered; no action needed)' : ''}`)
         .join('\n');
-      return `${r.title}\n${r.url}\nPeriod: ${r.outcome}; latest check: ${r.currentStatus}; action: ${r.action}; checks ${r.checks}, successful ${r.successful}; last validated ${r.lastSuccess ?? 'never'}\n${diagnostics}`;
+      return `${r.title}\n${r.url}\nPeriod: ${r.outcome}; latest check: ${r.currentStatus}; action: ${r.action}; checks ${r.checks}, successful ${r.successful}; last validated ${r.lastSuccess ?? 'never'}\n${[...r.discussionCoverage, diagnostics].filter(Boolean).join('\n')}`;
     })
     .join('\n\n');
   const detailsText = sections
@@ -289,16 +346,16 @@ export function projectMonitorMail(
     .filter((s) => !s.changed)
     .map((s) => s.text)
     .join('\n\n');
-  journal.projectDestinations(
-    options.recipients.map((recipient, index) => {
+  const messages = await Promise.all(
+    options.recipients.map(async (recipient, index) => {
       const fullCoverage =
         Boolean(options.dailyDate) ||
-        !journal.latestFullReportDelivery(
+        !(await journal.latestFullReportDelivery(
           recipient,
           new Date(Date.parse(options.now) - 36 * 3600000).toISOString(),
           options.now
-        );
-      const html = `<html><body>${overview.html}${details}${fullCoverage ? coverageHtml : ''}${diagnosticDetails}</body></html>`;
+        ));
+      const html = `<html><body>${heading ? `<h1>${escape(heading)}</h1>` : ''}${overview.html}${details}${fullCoverage ? coverageHtml : ''}${diagnosticDetails}</body></html>`;
       let portableHtml = html;
       for (const image of attachments)
         portableHtml = portableHtml.replaceAll(
@@ -309,10 +366,16 @@ export function projectMonitorMail(
         id: ids[index],
         eventIds: events.map((e) => e.id),
         payload: {
-          subject: `${options.subjectPrefix} — ${options.dailyDate ?? 'confirmed change'}`,
+          subject: `${options.subjectPrefix} — ${heading || options.dailyDate}`,
           html,
           portableHtml,
-          text: [overview.text, detailsText, fullCoverage ? coverageText : '', diagnosticText]
+          text: [
+            heading,
+            overview.text,
+            detailsText,
+            fullCoverage ? coverageText : '',
+            diagnosticText
+          ]
             .filter(Boolean)
             .join('\n\n'),
           recipient,
@@ -322,10 +385,9 @@ export function projectMonitorMail(
           fullCoverage
         } satisfies FrozenMail
       };
-    }),
-    'email',
-    options.now
+    })
   );
+  await journal.projectDestinations(messages, 'email', options.now);
   return ids.length;
 }
 

@@ -120,6 +120,8 @@ export function periodSummary(
     const health = currentHealth(target, all, until);
     return {
       ...target,
+      discussionCoverage:
+        payload?.notes?.filter((note) => note.startsWith('Discussion coverage:')) ?? [],
       title:
         payload?.title ||
         all
@@ -203,7 +205,7 @@ export function renderPeriodSummary(rows: PeriodRow[], now: string) {
   const coverage = rows
     .map(
       (r) =>
-        `<tr><td>${escape(r.title)}<br><a href="${escape(r.url)}">${escape(r.label)}</a></td><td>${r.outcome}</td><td>${escape(r.currentStatus)}<br>${escape(r.action)}</td><td>${r.checks} / ${r.successful}</td><td>${time(r.lastAttempt)}</td><td>${time(r.lastSuccess)}</td><td>${time(r.lastInterestingChangeAt)}</td><td>${r.recoveredRetries} / ${r.recovered5xx}</td><td>${r.rejectedCandidates}</td></tr>`
+        `<tr><td>${escape(r.title)}<br><a href="${escape(r.url)}">${escape(r.label)}</a></td><td>${r.outcome}</td><td>${escape(r.currentStatus)}<br>${escape(r.action)}${r.discussionCoverage.map((note) => `<br>${escape(note)}`).join('')}</td><td>${r.checks} / ${r.successful}</td><td>${time(r.lastAttempt)}</td><td>${time(r.lastSuccess)}</td><td>${time(r.lastInterestingChangeAt)}</td><td>${r.recoveredRetries} / ${r.recovered5xx}</td><td>${r.rejectedCandidates}</td></tr>`
     )
     .join('');
   const diagnosticRows = rows

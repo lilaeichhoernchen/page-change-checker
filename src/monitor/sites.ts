@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { Page, Response } from 'playwright';
 
 import { DEFAULT_NORMALIZE, normalizeText } from '../core/normalize.js';
 
@@ -6,6 +6,10 @@ import { ensureCredentialsLogin } from './authentication.js';
 import type { MonitorTarget } from './config.js';
 
 export interface AdapterPolicy {
+  beforeNavigation?: () => void;
+  observeNavigationResponse?: (response: Response | null) => void;
+  verifyRenderedNavigation?: (page: Page, status: number) => Promise<boolean>;
+  readDiscussion?: (page: Page, baseline: string | undefined) => Promise<string>;
   name?: string;
   allowedOrigins?: string[];
   requiredStatistics?: string[];

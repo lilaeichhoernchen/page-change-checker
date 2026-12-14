@@ -60,9 +60,16 @@ export class EvidenceStore {
     return meta.png && !meta.expired ? join(this.root, `${id}.png`) : null;
   }
   expire(now = new Date().toISOString(), retainIds: string[] = []) {
+    return this.expireBatch(now, retainIds).count;
+  }
+  expireBatch(now: string, retainIds: string[], after = '', limit = Infinity) {
     const retained = new Set(retainIds);
     let count = 0;
-    for (const file of readdirSync(this.root).filter((f) => /^[a-f0-9]{64}\.json$/.test(f))) {
+    const files = readdirSync(this.root)
+      .filter((f) => f > after && /^[a-f0-9]{64}\.json$/.test(f))
+      .sort();
+    const batch = files.slice(0, limit);
+    for (const file of batch) {
       const id = file.slice(0, -5),
         meta = this.get(id);
       if (!meta.expired && meta.expires < now && !retained.has(id)) {
@@ -74,7 +81,7 @@ export class EvidenceStore {
         count++;
       }
     }
-    return count;
+    return { count, cursor: files.length > batch.length ? (batch.at(-1) ?? after) : '' };
   }
   archiveMail(id: string, payload: string) {
     const name = createHash('sha256').update(id).digest('hex') + '.mail.json.gz',

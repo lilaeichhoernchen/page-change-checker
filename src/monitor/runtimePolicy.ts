@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import type { Page } from 'playwright';
 
 import type { MonitorTarget } from './config.js';
+import { isStructuralFailure } from './health.js';
 import { ruleVersion } from './journal.js';
 import { extractStatistic as sharedExtractStatistic } from './rules.js';
 import type { MonitorResult, MonitorState, MonitorEvent, ProgressConfig } from './runtimeTypes.js';
@@ -274,6 +275,17 @@ export function finishResult(
   newEvents: MonitorEvent[]
 ) {
   const previous = previousState.targets?.[target.id];
+  const structural =
+    !result.observationsValidated &&
+    !result.confirmedChange &&
+    (result.error
+      ? isStructuralFailure(result.error)
+      : Boolean(
+          result.decisions?.length &&
+          result.decisions.every(
+            (decision) => !decision.valid && isStructuralFailure(decision.reason ?? '')
+          )
+        ));
   result.title ||= previous?.title ?? '';
   result.fingerprint = fingerprintFor(result);
   const interesting = result.confirmedChange
@@ -297,6 +309,7 @@ export function finishResult(
     lastDiffScreenshot: result.diffScreenshotPath ?? null,
     lastInterestingChangeAt: interesting,
     lastAttemptAt: result.checkedAt,
+    structuralFailureStreak: structural ? (previous?.structuralFailureStreak ?? 0) + 1 : 0,
     checkedAt: result.checkedAt,
     lastSuccessfulValidatedCheckAt: result.observationsValidated
       ? result.checkedAt

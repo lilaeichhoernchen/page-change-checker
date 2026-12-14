@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { expect, it, vi } from 'vitest';
 
+import { acquireFileLock } from '../../src/core/fileLock.js';
 import { MonitorJournal } from '../../src/monitor/journal.js';
 import type * as Platform from '../../src/monitor/platform.js';
 import { runLocalMonitor } from '../../src/monitor/runtime.js';
@@ -13,6 +14,8 @@ import { html, startServer } from '../helpers/scraperSecurityScenarios.js';
 
 const stubs = vi.hoisted(() => ({
   sqlFailure: false,
+  credentialFailure: false,
+  credentialReads: 0,
   sendMail: vi.fn(() =>
     Promise.resolve({ accepted: ['test@example.com'], rejected: [], messageId: 'test' })
   )
@@ -42,8 +45,11 @@ vi.mock('node:child_process', async (importOriginal) => {
         if (command.includes('server_version_num')) return '180000|C:\\Synthetic\\PostgreSQL';
         return command.includes('json_agg') ? '["value_a_increased"]' : '';
       }
-      if (command.includes('-CredentialPath'))
+      if (command.includes('-CredentialPath')) {
+        stubs.credentialReads++;
+        if (stubs.credentialFailure) throw new Error('Synthetic credential helper timeout');
         return JSON.stringify({ user: 'test', password: 'synthetic' });
+      }
       return command.includes('Measure-Object') ? '2' : 'Running';
     })
   };
@@ -68,7 +74,12 @@ it('fails closed on invalid commands, missing credentials/configuration and corr
   const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   try {
     save();
-    for (const args of [['--dry-run-target', 'unknown'], ['--replay-rules'], ['--login']]) {
+    for (const args of [
+      ['--dry-run-target', 'unknown'],
+      ['--replay-rules'],
+      ['--replay-summary-only'],
+      ['--login']
+    ]) {
       await runLocalMonitor(root, args);
       expect(process.exitCode).toBe(1);
       process.exitCode = previousExitCode;
@@ -154,6 +165,15 @@ it(
       stubs.sendMail.mockClear();
       await runLocalMonitor(root, []);
       expect(stubs.sendMail).toHaveBeenCalled();
+      const credentialReads = stubs.credentialReads;
+      stubs.credentialFailure = true;
+      await runLocalMonitor(root, []);
+      expect(stubs.credentialReads).toBe(credentialReads);
+      expect(
+        monitorStateSchema.parse(JSON.parse(readFileSync(join(root, 'state.json'), 'utf8')))
+          .emailErrorFingerprint
+      ).toBeNull();
+      stubs.credentialFailure = false;
       stubs.sqlFailure = true;
       text = '1250\nValue A\n8\nValue B';
       stubs.sendMail.mockRejectedValueOnce(
@@ -186,6 +206,7 @@ it(
       expect(readFileSync(join(root, 'reports', 'dry-run.json'), 'utf8')).toContain('replay');
     } finally {
       stubs.sqlFailure = false;
+      stubs.credentialFailure = false;
       await server.close();
       rmSync(root, { recursive: true, force: true });
     }
@@ -262,7 +283,21 @@ it(
         await runLocalMonitor(root, [command]);
       const proposed = join(root, 'proposed.json');
       writeFileSync(proposed, JSON.stringify([rule]));
-      await runLocalMonitor(root, ['--replay-rules', proposed]);
+      const notificationPath = join(root, 'notification.json');
+      const beforeReplay = readFileSync(notificationPath, 'utf8');
+      const activeMonitorLock = acquireFileLock(join(root, 'monitor'));
+      try {
+        await runLocalMonitor(root, ['--replay-rules', proposed]);
+        const detailed = readFileSync(join(root, 'reports', 'rule-replay.json'), 'utf8');
+        await runLocalMonitor(root, ['--replay-rules', proposed, '--replay-summary-only']);
+        expect(readFileSync(join(root, 'reports', 'rule-replay.json'), 'utf8')).toBe(detailed);
+        expect(readFileSync(join(root, 'reports', 'rule-replay-summary.json'), 'utf8')).toContain(
+          '"byTargetAndRule"'
+        );
+      } finally {
+        activeMonitorLock.release();
+      }
+      expect(readFileSync(notificationPath, 'utf8')).toBe(beforeReplay);
       expect(readFileSync(join(root, 'reports', 'doctor.json'), 'utf8')).toContain('components');
       expect(readFileSync(join(root, 'reports', 'rule-replay.json'), 'utf8')).toContain('proposed');
       expect(process.exitCode ?? 0).toBe(0);

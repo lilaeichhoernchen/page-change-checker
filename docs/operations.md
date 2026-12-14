@@ -22,7 +22,11 @@ the database lock.
 
 A stale-aware lock file next to SQLite prevents two processes from using the same
 database/profile state. Use separate `databasePath` and `browser.userDataDir`
-values when intentionally running independent instances.
+values when intentionally running independent SQLite instances. With PostgreSQL
+selected, the CLI instead locks by local port, database, and schema in the user's
+temporary directory. Use a separate `monitor_cli_*` schema and browser profile
+directory for independent PostgreSQL instances. A file lock is local to the
+machine and its user environment, not a distributed lock.
 
 ## Linux — systemd
 
@@ -163,6 +167,17 @@ Stop the service before manual restore, preserve the failed database for
 forensics, and copy the selected backup into `databasePath` with owner-only
 permissions.
 
+For PostgreSQL, back up the active schema with the server's backup tooling.
+Back up private settings and local evidence separately; the database does not
+contain browser profiles or all screenshot files. Restore to a new schema first
+and check baselines, pending outbox messages, and the last accepted digest before
+pointing the monitor at it.
+
+A retained SQLite copy from a PostgreSQL cutover is a pre-cutover checkpoint.
+Once PostgreSQL has accepted new checks or delivery acknowledgements, switching
+straight back to SQLite would lose that newer state and can resend queued mail.
+Stop writers and reconcile the journals before reverting.
+
 ## Sending notifications
 
 Pipe stdout to a notification script. Example using `curl` to post to a Slack webhook when a change is detected:
@@ -176,15 +191,17 @@ npm run scrape | grep -q "changed: yes" && \
 
 ## Database maintenance
 
-The SQLite database grows slowly (one row per watched selector). No automatic
-cleanup is done.
+Selector state is one row per configured selector. Historical check and delivery
+records are append-only and can grow substantially. The local monitor archives
+older delivered mail and expires evidence separately; track database and evidence
+disk usage independently.
 
 To inspect the database:
 
 ```bash
 sqlite3 data/page-change-checker.sqlite
 .tables
-SELECT url, last_checked FROM urls;
+SELECT url, last_checked_at FROM urls;
 SELECT css_path, last_content FROM watch_targets;
 .quit
 ```

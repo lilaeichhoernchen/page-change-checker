@@ -56,6 +56,7 @@ const targetStateSchema = z.looseObject({
   fingerprint: z.string().optional(),
   checkedAt: z.string().nullable().optional(),
   lastAttemptAt: z.string().nullable().optional(),
+  structuralFailureStreak: z.number().int().nonnegative().optional(),
   lastSuccessfulValidatedCheckAt: z.string().nullable().optional(),
   lastInterestingChangeAt: z.string().nullable().optional(),
   lastProgressObservedAt: z.string().nullable().optional(),
@@ -86,6 +87,7 @@ export type HistoryConnection = {
 };
 export interface MonitorResult extends EvidenceResult {
   stages?: StageRecord[];
+  browserStartupFailed?: boolean;
   title: string;
   finalUrl: string;
   startedAt: string;

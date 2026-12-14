@@ -26,8 +26,10 @@ Recovered evidence is explicitly labelled and placed after coverage. A subsequen
 failure is not hidden by an earlier success; sustained failure needs investigation.
 Coverage is a count of validated checks, not a claim of uninterrupted availability.
 
-Health readers open SQLite read-only and do not rerun schema migrations. This
-avoids taking a write lock merely to ask whether the monitor is healthy.
+Health readers use the selected journal in read-only mode and do not rerun
+schema migrations. The local monitor and standalone CLI have separate state
+schemas. Each selects one backend and does not fall back to SQLite when
+PostgreSQL is unavailable.
 
 ## Consolidation assessment
 
@@ -41,7 +43,7 @@ avoids taking a write lock merely to ask whether the monitor is healthy.
 | Notification modules versus monitor SMTP outbox                    | Generic notifier channels and the durable private digest are not interchangeable. Extract a shared SMTP transport factory/acceptance contract without removing durable delivery semantics.               |
 | Local HTML report versus email HTML                                | Period tables and text diff are shared; layout, escaping and evidence presentation still have overlap. Extract presentation components after preserving their distinct link/attachment requirements.     |
 | Windows loop and watchdog helpers                                  | Both discover Node, invoke a runner and log failures. A shared invocation helper would prevent path/version drift. Keep watchdog process independence.                                                   |
-| PostgreSQL command execution in runtime versus integration helpers | SQL generation is shared; process invocation can become an injected client. This would simplify deterministic timeout/recovery tests without changing native-Windows-only storage policy.                |
+| PostgreSQL command execution in runtime versus integration helpers | Journal stores and native integration tests share an injected, bounded client. The metric-history SQL adapter remains separate for legacy schema compatibility.                                          |
 
 ## Private extensions and publication safety
 

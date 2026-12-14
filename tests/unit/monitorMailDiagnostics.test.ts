@@ -10,9 +10,48 @@ import type { CheckRecord } from '../../src/monitor/journal.js';
 import { projectMonitorMail } from '../../src/monitor/mail.js';
 import type { FrozenMail } from '../../src/monitor/mail.js';
 
+it('queues one change email per hostname and counts distinct changed targets', async () => {
+  const journal = new MonitorJournal(':memory:');
+  try {
+    const at = '2026-11-16T09:00:00Z';
+    const targets = [
+      { id: 'a', label: 'A', url: 'https://example.com/a' },
+      { id: 'b', label: 'B', url: 'https://example.com/b' },
+      { id: 'c', label: 'C', url: 'https://example.org/c' }
+    ];
+    for (const [index, target] of [...targets, targets[0]].entries())
+      journal.addEvent({
+        id: String(index),
+        target: target.id,
+        at,
+        kind: 'content',
+        payload: { ...target, checkedAt: at, status: 'changed', evidenceId: String(index) }
+      });
+    const options = {
+      targets,
+      checks: [],
+      recipients: ['test@example.com'],
+      subjectPrefix: 'Monitor',
+      since: '2026-11-16T00:00:00Z',
+      now: '2026-11-16T10:00:00Z',
+      sendEvents: true
+    };
+    expect(await projectMonitorMail(journal, options)).toBe(2);
+    expect(await projectMonitorMail(journal, options)).toBe(0);
+    expect(
+      journal
+        .pending()
+        .map((row) => (JSON.parse(row.payload) as FrozenMail).subject)
+        .sort()
+    ).toEqual(['Monitor — example.com: 2 changed pages', 'Monitor — example.org: 1 changed page']);
+  } finally {
+    journal.close();
+  }
+});
+
 it.each([false, true])(
   'labels retained diagnostics and distinguishes recovered=%s from current failure',
-  (recovered) => {
+  async (recovered) => {
     const root = mkdtempSync(join(tmpdir(), 'mail-diagnostic-'));
     const journal = new MonitorJournal(':memory:');
     try {
@@ -65,7 +104,7 @@ it.each([false, true])(
         journal.record(success);
         checks.push(success);
       }
-      projectMonitorMail(journal, {
+      await projectMonitorMail(journal, {
         targets: [{ id: 'example', label: 'Example', url: 'https://example.com' }],
         checks,
         recipients: ['test@example.com'],

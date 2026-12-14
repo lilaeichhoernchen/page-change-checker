@@ -14,6 +14,7 @@ import { semanticSnapshot } from './semantic.js';
 import { maskSignature } from './visual.js';
 
 export interface CaptureOptions {
+  readDiscussion?: (page: Page, ruleId: string) => Promise<string>;
   navigate: () => Promise<number | null>;
   authenticate: (url: string, text: string) => string | null;
   authenticatedSelector?: string;
@@ -42,6 +43,22 @@ export interface CaptureBundle {
 class CaptureConsistencyError extends Error {}
 class CaptureReadinessError extends Error {}
 class CaptureAuthenticationError extends Error {}
+
+function ruleCaptureFailure(rule: MonitorRule, error: unknown): string {
+  if (rule.kind === 'visibleTextSnapshot' && rule.discussionSnapshot && error instanceof Error) {
+    const message = error.message;
+    if (
+      message.startsWith('Discussion scan rate limited') ||
+      message.startsWith('Discussion scan deferred by server rate limit')
+    )
+      return 'Discussion provider rate limit; retry deferred.';
+    if (message === 'No due discussion thread could be validated; prior baseline retained')
+      return message;
+    if (error.name === 'TimeoutError') return 'Discussion index or thread did not finish loading.';
+    return 'Discussion reader could not verify the feed or thread.';
+  }
+  return 'Required element was not found or could not be captured.';
+}
 
 async function validate(page: Page, status: number | null, options: CaptureOptions) {
   if (status !== null && status >= 400) throw new Error(`HTTP ${status}; evidence not compared`);
@@ -393,19 +410,40 @@ async function populateRuleInputs(
         timeout: rule.timeoutMs ?? options.timeoutMs ?? 30000
       });
       if (rule.kind === 'visibleTextSnapshot')
-        evidence.inputs[rule.id] = { value: await locator.innerText() };
+        evidence.inputs[rule.id] = { value: await readTextSnapshot(page, rule, options) };
       else if (rule.kind === 'selectorContentSnapshot')
         evidence.inputs[rule.id] = { value: await semanticSnapshot(locator, rule) };
       else {
         if (!signatures[rule.id]) throw new Error('Missing image input');
         evidence.inputs[rule.id] = { signature: signatures[rule.id] };
       }
-    } catch {
+    } catch (error) {
       evidence.inputs[rule.id] = {
-        error: 'Required element was not found or could not be captured.'
+        error: ruleCaptureFailure(rule, error)
       };
     }
   }
+}
+
+async function readTextSnapshot(
+  page: Page,
+  rule: Extract<MonitorRule, { kind: 'visibleTextSnapshot' }>,
+  options: CaptureOptions
+) {
+  const matches = page.locator(rule.selector);
+  if (rule.discussionSnapshot) {
+    if (!options.readDiscussion) throw new Error('Discussion reader not configured');
+    return options.readDiscussion(page, rule.id);
+  }
+  if (!rule.increasingIdAttribute)
+    return matches.first().innerText({ timeout: options.timeoutMs ?? 30000 });
+  const ids = await matches.evaluateAll(
+    (nodes, attribute) =>
+      nodes.map((node) => node.getAttribute(attribute)?.match(/\d+$/u)?.[0] ?? ''),
+    rule.increasingIdAttribute
+  );
+  if (!ids.length || ids.some((id) => !id)) throw new Error('Required feed IDs were not available');
+  return ids.reduce((max, id) => (BigInt(id) > BigInt(max) ? id : max));
 }
 
 async function verifyTextCapture(
@@ -418,12 +456,7 @@ async function verifyTextCapture(
   const inputs: PageEvidence['inputs'] = {};
   for (const rule of rules) {
     try {
-      inputs[rule.id] = {
-        value: await page
-          .locator(rule.selector ?? 'body')
-          .first()
-          .innerText({ timeout: options.timeoutMs ?? 30000 })
-      };
+      inputs[rule.id] = { value: await readTextSnapshot(page, rule, options) };
     } catch {
       inputs[rule.id] = { error: 'Required rule input was not captured.' };
     }

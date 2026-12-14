@@ -30,6 +30,7 @@ import type { MonitorTarget } from './config.js';
 import { monitorSettingsSchema } from './config.js';
 import { runTargetBatch } from './coordinator.js';
 import { drainOutbox, drainHistory } from './delivery.js';
+import { discussionCoverage } from './discussion.js';
 import { runDoctor } from './doctor.js';
 import type { DoctorProbe } from './doctor.js';
 import { EvidenceStore } from './evidence.js';
@@ -37,17 +38,20 @@ import { coverageDegradation } from './health.js';
 import type { ProgressSample } from './history.js';
 import { progressTransaction, progressSchemaMigration, parseActivityIndicator } from './history.js';
 import type { BaselineRevision, NavigationAttempt } from './journal.js';
-import { MonitorJournal, ruleVersion, atomicWrite } from './journal.js';
+import { ruleVersion, atomicWrite } from './journal.js';
 import { projectMonitorMail, renderTextChangeDiff, verifyAcceptance } from './mail.js';
 import type { EvidenceResult } from './mail.js';
 import { navigateWithRetries } from './navigation.js';
+import { openJournal } from './openJournal.js';
+import type { RuntimeJournal } from './openJournal.js';
 import { renderPeriodSummary, periodSummary } from './period.js';
 import { createStageRecorder, authenticationState } from './pipeline.js';
 import { safePathPart, windowsPowerShell } from './platform.js';
 import { loadLocalAdapter } from './plugins.js';
-import type { ReplayEntry } from './replay.js';
 import { replayRules } from './replay.js';
-import { ruleSchema } from './rules.js';
+import { exportReplayChecks } from './replayExport.js';
+import { writeRuleReplayReport } from './ruleReplayReport.js';
+import { ruleDefinitionVersion, ruleSchema } from './rules.js';
 import type { Observation, PageEvidence, Signature } from './rules.js';
 import {
   extractMetricProgress,
@@ -136,7 +140,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
 
   const monitorHostname = normalizeWhitespace(hostname()) || 'unknown-host';
 
-  let journal: MonitorJournal;
+  let journal: RuntimeJournal;
 
   for (const directory of [profilesDir, reportsDir, screenshotsDir]) {
     mkdirSync(directory, { recursive: true });
@@ -181,21 +185,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
 
     if (await runReadOnlyCommand()) return;
     const lock = acquireFileLock(join(monitorDir, 'monitor'));
-    journal = new MonitorJournal(join(monitorDir, 'operations.sqlite'));
+    let opened: RuntimeJournal | undefined;
 
     try {
+      journal = opened = openRuntimeJournal();
       const dryIndex = args.indexOf('--dry-run-target');
       if (dryIndex >= 0) {
         await dryRunTarget(dryIndex);
-        return;
-      }
-      const replayIndex = args.indexOf('--replay-rules');
-      if (replayIndex >= 0) {
-        replayRuleCommand(replayIndex);
-        return;
-      }
-      if (args.includes('--dashboard') || args.includes('--replay')) {
-        dashboardReport();
         return;
       }
       if (args.includes('--login')) {
@@ -217,15 +213,22 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       });
       process.exitCode = 1;
     } finally {
-      journal.close();
-      lock.release();
+      try {
+        await opened?.close();
+      } finally {
+        lock.release();
+      }
     }
   }
 
-  function writeHealthSnapshot(state: MonitorState) {
+  function openRuntimeJournal(readOnly = false) {
+    return openJournal(join(monitorDir, 'operations.sqlite'), settings.journal, readOnly);
+  }
+
+  async function writeHealthSnapshot(state: MonitorState) {
     const now = new Date().toISOString();
 
-    const metrics = journal.metrics(new Date(Date.now() - 86400000).toISOString(), now);
+    const metrics = await journal.metrics(new Date(Date.now() - 86400000).toISOString(), now);
     let taskRunning = false;
     try {
       taskRunning =
@@ -251,7 +254,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         target: t.target,
         lastSuccessAt: t.lastSuccess,
         coverageAgeMs: t.coverageAgeMs,
-        staleAfterMs: t.staleAfterMs
+        staleAfterMs: t.staleAfterMs,
+        structuralFailureStreak: state.targets[t.target]?.structuralFailureStreak,
+        structuralFailureThreshold:
+          settings.targets.find((target) => target.id === t.target)?.checkSchedule?.frequency ===
+          'daily'
+            ? 3
+            : 10
       })),
       queue: metrics.queue
     });
@@ -261,7 +270,8 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       taskRunning,
       metrics,
       lastCompletedAt: state.checkedAt ?? null,
-      lastDailyEmailDate: journal.latestDailyDelivery(settings.dailyEmail?.to)?.dailyDate ?? null
+      lastDailyEmailDate:
+        (await journal.latestDailyDelivery(settings.dailyEmail?.to))?.dailyDate ?? null
     };
     writeJson(join(monitorDir, 'coverage-health.json'), snapshot);
     return snapshot;
@@ -458,9 +468,12 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
 
   async function runMonitor() {
     const checkedAt = new Date();
+    const deadline = checkedAt.getTime() + Number(settings.maximumRunMinutes ?? 25) * 60000;
+    const phase = (name: string) =>
+      console.log(`[monitor] ${name} (+${Math.round((Date.now() - checkedAt.getTime()) / 1000)}s)`);
     const runId = `${checkedAt.toISOString()}-${process.pid}`;
     const previousState = readState();
-    journal.registerTargets(
+    await journal.registerTargets(
       settings.targets
         .filter((t) => t.enabled !== false)
         .map((t) => ({
@@ -471,6 +484,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
             t.checkSchedule?.frequency === 'daily' ? 86400000 : settings.intervalMinutes * 60000
         }))
     );
+    phase('history preflight');
     const earlyHistory = await recoverHistory();
     const nextState: MonitorState = {
       checkedAt: checkedAt.toISOString(),
@@ -481,19 +495,35 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     };
     const results: MonitorResult[] = [];
     const newEvents: MonitorEvent[] = [];
-    const dueTargets = settings.targets.filter(
-      (target) =>
-        target.enabled !== false &&
-        isTargetDue(target, previousState.targets?.[target.id], checkedAt)
-    );
+    const dueTargets = settings.targets
+      .filter(
+        (target) =>
+          target.enabled !== false &&
+          isTargetDue(target, previousState.targets?.[target.id], checkedAt)
+      )
+      .sort((a, b) =>
+        (previousState.targets[a.id]?.checkedAt ?? '').localeCompare(
+          previousState.targets[b.id]?.checkedAt ?? ''
+        )
+      );
     results.push(
       ...(await runTargetBatch(dueTargets, {
-        deadline: Date.now() + Number(settings.maximumRunMinutes ?? 30) * 60000,
-        open: async (origin, targets) => {
+        deadline: deadline - 180000,
+        yieldAtDeadline: true,
+        targetBudgetMs: 180000,
+        closeBudgetMs: 15000,
+        cleanupFailure: () => phase('browser cleanup did not complete'),
+        launch: {
+          timeoutMs: settings.browserLaunchTimeoutMs ?? 60000,
+          retryable: (error) => error instanceof Error && error.name === 'TimeoutError',
+          recovered: () => phase('browser startup recovered on retry')
+        },
+        open: async (origin, targets, timeoutMs) => {
           const profileDir = profileDirectory(origin, targets[0]);
           mkdirSync(profileDir, { recursive: true });
           const channel = targets.find((t) => t.browserChannel)?.browserChannel;
           const context = await chromium.launchPersistentContext(profileDir, {
+            timeout: timeoutMs ?? 60000,
             ...(channel ? { channel } : {}),
             headless: settings.headless !== false,
             locale: 'de-DE',
@@ -504,14 +534,21 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
           return context;
         },
         inspect: (context, target) => inspectTarget(context, target, checkedAt, previousState),
-        failure: (target, error) =>
-          errorResult(target, checkedAt, 'Browser/inspection failed: ' + errorMessage(error)),
-        persist: (target, result) => {
+        failure: (target, error, stage) => {
+          if (stage === 'inspection')
+            return errorResult(target, checkedAt, 'Inspection failed: ' + errorMessage(error));
+          const reason =
+            error instanceof Error && error.name === 'TimeoutError'
+              ? 'Browser startup timed out before the page could be checked.'
+              : 'Browser startup failed: ' + firstLine(errorMessage(error));
+          return { ...errorResult(target, checkedAt, reason), browserStartupFailed: true };
+        },
+        persist: async (target, result) => {
           result.stages ??= [];
           createStageRecorder(result.stages)('save');
-          recordMetricProgressHistory(target, result);
+          await recordMetricProgressHistory(target, result);
           finishResult(result, target, previousState, nextState, newEvents);
-          recordCheck(result, target, runId);
+          await recordCheck(result, target, runId);
           writeJson(statePath, {
             ...nextState,
             checkedAt: previousState.checkedAt ?? null,
@@ -523,8 +560,9 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     );
 
     const checkedTargetIds = new Set(results.map((r) => r.id));
+    phase('history recovery');
     const historyOutcome = await recoverHistory();
-    applyHistoryOutcome(nextState, results, historyOutcome.error, earlyHistory.error);
+    await applyHistoryOutcome(nextState, results, historyOutcome.error, earlyHistory.error);
     const skippedTargets = settings.targets
       .filter((t) => !checkedTargetIds.has(t.id))
       .map((t) => {
@@ -540,16 +578,18 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       });
 
     const until = new Date().toISOString();
+    phase('report assembly');
     writeJson(
       join(reportsDir, 'dashboard.json'),
-      journal.metrics(new Date(Date.now() - 86400000).toISOString(), until)
+      await journal.metrics(new Date(Date.now() - 86400000).toISOString(), until)
     );
 
-    let reportPath = writeReport(results, checkedAt, null, { skippedTargets });
+    let reportPath = await writeReport(results, checkedAt, null, { skippedTargets });
     for (const result of results) {
       result.stages ??= [];
       createStageRecorder(result.stages)('notify');
     }
+    phase('email delivery');
     const emailOutcome = await maybeSendEmailReport(
       results,
       reportPath,
@@ -574,7 +614,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
           summary: emailOutcome.error
         });
       }
-      reportPath = writeReport(
+      reportPath = await writeReport(
         results,
         checkedAt,
         {
@@ -586,14 +626,31 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     }
     nextState.checkedAt = new Date().toISOString();
     writeJson(statePath, nextState);
-    writeHealthSnapshot(nextState);
+    await writeHealthSnapshot(nextState);
+    phase('evidence maintenance');
+    const baselineEvidence = [];
+    for (const target of settings.targets)
+      for (const revision of await journal.latestBaselines(target.id))
+        baselineEvidence.push(revision.evidenceId);
     const retainedEvidence = [
-      ...settings.targets.flatMap((t) => journal.latestBaselines(t.id).map((b) => b.evidenceId)),
-      ...journal.unprojectedEvents().map((e) => (e.payload as Partial<EvidenceResult>)?.evidenceId)
+      ...baselineEvidence,
+      ...(await journal.unprojectedEvents()).map(
+        (e) => (e.payload as Partial<EvidenceResult>)?.evidenceId
+      )
     ].filter((id): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id));
-    evidenceStore.expire(new Date().toISOString(), retainedEvidence);
-    journal.archiveDelivered(new Date(Date.now() - 7 * 86400000).toISOString(), (id, payload) =>
-      evidenceStore.archiveMail(id, payload)
+    const cursorPath = join(monitorDir, 'evidence-maintenance-cursor.json');
+    const cursor = existsSync(cursorPath) ? z.string().catch('').parse(readJson(cursorPath)) : '';
+    const maintenance = evidenceStore.expireBatch(
+      new Date().toISOString(),
+      retainedEvidence,
+      cursor,
+      128
+    );
+    writeJson(cursorPath, maintenance.cursor);
+    await journal.archiveDelivered(
+      new Date(Date.now() - 7 * 86400000).toISOString(),
+      (id, payload) => evidenceStore.archiveMail(id, payload),
+      4
     );
     pruneReports(Number(settings.maxArchivedReports ?? 200));
     pruneScreenshots(Number(settings.screenshotMaxAgeDays ?? 90));
@@ -615,6 +672,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     });
 
     printConsoleTables(results, reportPath);
+    phase('run completed');
   }
 
   function recordCheck(result: MonitorResult, target: MonitorTarget, runId: string) {
@@ -641,7 +699,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         at: result.checkedAt,
         evidenceId: result.evidenceId
       });
-    journal.record(
+    return journal.record(
       {
         runId,
         target: result.id,
@@ -653,10 +711,9 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         retries: result.retries,
         attemptStatuses: result.attemptStatuses,
         attempts: result.attempts,
-        authentication: authenticationState(
-          target.authenticationRequired ?? false,
-          result.pageValidated
-        ),
+        authentication: result.browserStartupFailed
+          ? 'not-attempted'
+          : authenticationState(target.authenticationRequired ?? false, result.pageValidated),
         baselineVersion: ruleVersion(target.rules),
         evidenceId: result.evidenceId,
         storageResult: result.storageResult,
@@ -685,7 +742,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     previousState: MonitorState
   ): Promise<MonitorResult> {
     const saved = previousState.targets?.[target.id];
-    const { prior, previousSignature } = readBaseline(target);
+    const { prior, previousSignature } = await readBaseline(target);
     const result: MonitorResult = {
       id: target.id,
       label: target.label,
@@ -717,6 +774,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     };
     const page = await context.newPage();
     const activityObserver = createActivityObserver(page, target);
+    const policy = localAdapter.policy(target);
     const adapter = createWebsiteAdapter(
       target,
       () =>
@@ -724,23 +782,40 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
           target.autoLogin?.credentialFile,
           'Encrypted login credential is unavailable.'
         ),
-      localAdapter.policy(target)
+      policy
     );
     result.stages ??= [];
     const observeStage = createStageRecorder(result.stages);
     const navigate = async () => {
+      policy.beforeNavigation?.();
       const outcome = await navigateTargetWithHttpRetries(
         page,
         target,
         result.notes,
         result.attemptStatuses,
-        result.attempts
+        result.attempts,
+        policy.verifyRenderedNavigation
+          ? async () => !!(await policy.verifyRenderedNavigation?.(page, 404))
+          : undefined,
+        policy.observeNavigationResponse
       );
       applyNavigationOutcome(result, outcome, target, page);
       return outcome.status;
     };
     try {
       const outcome = await runRuleCheck(page, target.rules, prior, {
+        readDiscussion: policy.readDiscussion
+          ? (view, ruleId) => {
+              const rule = target.rules.find((entry) => entry.id === ruleId);
+              const baseline = prior[ruleId];
+              return policy.readDiscussion!(
+                view,
+                rule && baseline?.version === ruleDefinitionVersion(rule)
+                  ? baseline.value
+                  : undefined
+              );
+            }
+          : undefined,
         ...target,
         timeoutMs: Number(settings.requiredElementTimeoutMs ?? 30000),
         navigate,
@@ -777,6 +852,18 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         d.valid && d.confirmed && d.alert ? [d.alert] : []
       );
       result.warnings.push(...decisions.filter((d) => !d.valid).map((d) => `${d.id}: ${d.reason}`));
+      for (const rule of target.rules) {
+        if (rule.kind !== 'visibleTextSnapshot' || !rule.discussionSnapshot) continue;
+        const snapshot = outcome.observations[rule.id]?.value;
+        const summary = snapshot?.split('\n')[1];
+        const coverage = snapshot && discussionCoverage(snapshot);
+        if (coverage) result.notes.push(coverage);
+        const incomplete = summary?.match(/; (\d+) incomplete thread checks$/u)?.[1];
+        if (incomplete)
+          result.warnings.push(
+            `${incomplete} discussion thread checks were incomplete and will be retried.`
+          );
+      }
       result.notes.push(
         ...decisions
           .filter((d) => d.initial && d.valid)
@@ -838,7 +925,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     };
   }
 
-  function recordMetricProgressHistory(target: MonitorTarget, result: MonitorResult) {
+  async function recordMetricProgressHistory(target: MonitorTarget, result: MonitorResult) {
     if (!isActiveMetricHistoryTarget(target) || !result.metricValues || !result.pageValidated)
       return;
     const { valueA, valueB, activeToday, activitySource, activityDay, activityTimeZone } =
@@ -864,11 +951,11 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     const id = `${target.id}:${sample.observedAt}`;
     try {
       progressTransaction(sample);
-      journal.spool(id, sample);
+      await journal.spool(id, sample);
       result.storageResult = 'queued';
     } catch (error) {
       result.storageResult = 'rejected';
-      journal.storageAttempt(id, 'rejected', 'Sample could not be spooled');
+      await journal.storageAttempt(id, 'rejected', 'Sample could not be spooled');
       result.warnings.push('Metric history storage failed: ' + errorMessage(error));
       if (result.status === 'unchanged') result.status = 'warning';
     }
@@ -879,32 +966,35 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     if (!connection) return { stored: 0, error: null };
     try {
       ensureMetricHistorySchema(connection);
-      return await drainHistory(journal, (id, payload) => {
-        const sample = progressSampleSchema.parse(payload);
-        runPsql(connection, progressTransaction(sample));
-        const events = z
-          .array(z.string())
-          .parse(
-            JSON.parse(
-              runPsql(
-                connection,
-                `SELECT coalesce(json_agg(event_type),'[]'::json) FROM metric_progress_events WHERE profile_id=${sqlLiteral(sample.profile)} AND observed_at=${sqlLiteral(sample.observedAt)}::timestamptz;`,
-                { tuplesOnly: true }
-              ).trim() || '[]'
-            )
-          );
-        if (events.length)
-          journal.addEvent({
-            id: `progress:${id}`,
-            target: sample.profile,
-            at: sample.observedAt,
-            kind: 'progress',
-            payload: { sample, events }
-          });
-        return Promise.resolve();
-      });
+      return await drainHistory(
+        journal,
+        async (id, payload) => {
+          const sample = progressSampleSchema.parse(payload);
+          runPsql(connection, progressTransaction(sample));
+          const events = z
+            .array(z.string())
+            .parse(
+              JSON.parse(
+                runPsql(
+                  connection,
+                  `SELECT coalesce(json_agg(event_type),'[]'::json) FROM metric_progress_events WHERE profile_id=${sqlLiteral(sample.profile)} AND observed_at=${sqlLiteral(sample.observedAt)}::timestamptz;`,
+                  { tuplesOnly: true }
+                ).trim() || '[]'
+              )
+            );
+          if (events.length)
+            await journal.addEvent({
+              id: `progress:${id}`,
+              target: sample.profile,
+              at: sample.observedAt,
+              kind: 'progress',
+              payload: { sample, events }
+            });
+        },
+        2
+      );
     } catch (error) {
-      journal.storageAttempt('database-preflight', 'failed', firstLine(errorMessage(error)));
+      await journal.storageAttempt('database-preflight', 'failed', firstLine(errorMessage(error)));
       return { stored: 0, error: errorMessage(error) };
     }
   }
@@ -1010,7 +1100,9 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     target: MonitorTarget,
     notes: string[],
     attemptStatuses: (number | null)[] = [],
-    attempts: NavigationAttempt[] = []
+    attempts: NavigationAttempt[] = [],
+    verifyRenderedNotFound?: () => Promise<boolean>,
+    observeResponse?: Parameters<typeof navigateWithRetries>[2]['observeResponse']
   ) {
     const retry = httpRetrySettings(target),
       start = attempts.length;
@@ -1022,6 +1114,8 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         maxAttempts: retry.maxAttempts,
         retryDelayMs: retry.retryDelayMs,
         statuses: retry.statuses,
+        verifyRenderedNotFound,
+        observeResponse,
         settleMs: Number(target.settleMs ?? settings.defaultSettleMs ?? 5000),
         afterLoad: () => dismissCookieConsent(page)
       },
@@ -1098,7 +1192,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     return screenshotPath;
   }
 
-  function writeReport(
+  async function writeReport(
     results: MonitorResult[],
     checkedAt: Date,
     emailDelivery: EmailDelivery | null = null,
@@ -1111,7 +1205,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       latestReportPath: latestPath,
       reportsDir,
       logsDir: join(monitorDir, 'logs'),
-      metrics: journal.metrics(
+      metrics: await journal.metrics(
         new Date(Date.now() - 86400000).toISOString(),
         new Date().toISOString()
       ),
@@ -1127,13 +1221,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
                       ? 86400000
                       : settings.intervalMinutes * 60000
                 })),
-              journal.reportChecks(
+              await journal.reportChecks(
                 new Date(Date.now() - 48 * 3600000).toISOString(),
                 new Date().toISOString()
               ),
               readState().dailyJournalCutoff ?? new Date(Date.now() - 86400000).toISOString(),
               new Date().toISOString(),
-              journal.events('1970-01-01', new Date().toISOString())
+              await journal.events('1970-01-01', new Date().toISOString())
             ),
             new Date().toISOString()
           )
@@ -1332,11 +1426,12 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
 </html>`;
   }
 
-  async function drainMonitorMail(targetJournal: MonitorJournal) {
+  async function drainMonitorMail(targetJournal: RuntimeJournal) {
     const email = settings.dailyEmail;
     if (!email?.enabled) return { sent: 0, quarantined: 0, deferred: 0, errors: [] };
     let transporter: Transporter<SMTPTransport.SentMessageInfo> | undefined;
-    try {
+    const getTransport = () => {
+      if (transporter) return transporter;
       validateEmailSettings(email);
       const credential = readWindowsCredential(
         email.smtp.credentialFile,
@@ -1354,36 +1449,42 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         disableFileAccess: true,
         disableUrlAccess: true
       });
-      return await drainOutbox(targetJournal, async (pending) => {
-        const payload = parseQueuedMail(pending.payload);
-        const recipient = payload.recipient;
-        if (!email.to.includes(recipient))
-          throw Object.assign(
-            new Error('Recipient configuration changed; archived mail needs rerouting'),
-            { code: 'EMESSAGE' }
-          );
-        if (!transporter) throw new Error('Email transport unavailable');
-        const info = await transporter.sendMail({
-          from: { name: emailSenderDisplayName(email), address: email.from },
-          to: [recipient],
-          messageId: `<${createHash('sha256').update(pending.id).digest('hex')}@${monitorHostname}>`,
-          subject: payload.subject,
-          text: payload.text,
-          html: payload.html,
-          attachments: [
-            {
-              filename: 'monitor-report.html',
-              content: payload.portableHtml ?? payload.html,
-              contentType: 'text/html'
-            },
-            ...payload.attachments.map((a) => ({
-              ...a,
-              content: Buffer.from(a.content, 'base64')
-            }))
-          ]
-        });
-        verifyAcceptance(info, recipient);
-      });
+      return transporter;
+    };
+    try {
+      return await drainOutbox(
+        targetJournal,
+        async (pending) => {
+          const payload = parseQueuedMail(pending.payload);
+          const recipient = payload.recipient;
+          if (!email.to.includes(recipient))
+            throw Object.assign(
+              new Error('Recipient configuration changed; archived mail needs rerouting'),
+              { code: 'EMESSAGE' }
+            );
+          const info = await getTransport().sendMail({
+            from: { name: emailSenderDisplayName(email), address: email.from },
+            to: [recipient],
+            messageId: `<${createHash('sha256').update(pending.id).digest('hex')}@${monitorHostname}>`,
+            subject: payload.subject,
+            text: payload.text,
+            html: payload.html,
+            attachments: [
+              {
+                filename: 'monitor-report.html',
+                content: payload.portableHtml ?? payload.html,
+                contentType: 'text/html'
+              },
+              ...payload.attachments.map((a) => ({
+                ...a,
+                content: Buffer.from(a.content, 'base64')
+              }))
+            ]
+          });
+          verifyAcceptance(info, recipient);
+        },
+        { limit: 2 }
+      );
     } catch (error) {
       return { sent: 0, quarantined: 0, deferred: 1, errors: [errorMessage(error)] };
     } finally {
@@ -1401,7 +1502,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
   ) {
     const email = settings.dailyEmail;
     if (!email?.enabled) return { error: null, sentDate: null, pendingEventEmailFingerprint: null };
-    const delivered = journal.latestDailyDelivery(settings.dailyEmail?.to);
+    const delivered = await journal.latestDailyDelivery(settings.dailyEmail?.to);
     const date = berlinDateKey(checkedAt);
     const dailyDue =
       forceDaily ||
@@ -1409,11 +1510,11 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         (delivered?.dailyDate ?? previousState.lastDailyEmailDate) !== date);
     const cutoff = new Date().toISOString(),
       since = previousState.dailyJournalCutoff ?? new Date(Date.now() - 48 * 3600000).toISOString();
-    const checks = journal.reportChecks(
+    const checks = await journal.reportChecks(
       new Date(Math.min(Date.parse(since) - 86400000, Date.now() - 48 * 3600000)).toISOString(),
       cutoff
     );
-    projectMonitorMail(journal, {
+    await projectMonitorMail(journal, {
       targets: settings.targets
         .filter((t) => t.enabled !== false)
         .map((t) => ({
@@ -1432,8 +1533,8 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       sendEvents: email.sendOnNewEvents !== false
     });
     const outcome = await drainMonitorMail(journal),
-      latest = journal.latestDailyDelivery(settings.dailyEmail?.to),
-      queue = journal.queueHealth();
+      latest = await journal.latestDailyDelivery(settings.dailyEmail?.to),
+      queue = await journal.queueHealth();
     let error: string | null = null;
     if (queue.quarantined)
       error = 'A permanently rejected message is quarantined; inspect dashboard.';
@@ -1447,13 +1548,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
   }
 
   async function sendHealthAlert(message: string) {
-    const healthJournal = new MonitorJournal(join(monitorDir, 'operations.sqlite'));
+    const healthJournal = openRuntimeJournal();
     try {
       const email = settings.dailyEmail;
       if (!email?.enabled) throw new Error('Daily email is not configured.');
       const day = berlinDateKey(new Date());
       for (const recipient of email.to)
-        healthJournal.enqueue(
+        await healthJournal.enqueue(
           `health:${day}:${createHash('sha256').update(recipient).digest('hex').slice(0, 16)}`,
           {
             recipient,
@@ -1467,7 +1568,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       const outcome = await drainMonitorMail(healthJournal);
       if (outcome.errors.length) throw new Error(outcome.errors.join('; '));
     } finally {
-      healthJournal.close();
+      await healthJournal.close();
     }
   }
 
@@ -1699,97 +1800,111 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     }
   }
 
-  function replayRuleCommand(replayIndex: number) {
+  async function replayRuleCommand(replayIndex: number) {
     const proposedPath = args[replayIndex + 1];
-    if (!proposedPath) throw new Error('Provide a local proposed rules JSON file.');
+    if (!proposedPath || proposedPath.startsWith('--'))
+      throw new Error('Provide a local proposed rules JSON file.');
     const proposed = ruleSchema
       .array()
       .min(1)
       .parse(JSON.parse(readFileSync(proposedPath, 'utf8')));
     if (new Set(proposed.map((r) => r.id)).size !== proposed.length)
       throw new Error('Duplicate proposed rule IDs');
-    const unavailable: { evidenceId: string; reason: string }[] = [];
-    const records = journal
-      .checks('1970-01-01', new Date().toISOString())
-      .map((c) => c.payload as Partial<MonitorResult>)
-      .map((r): ReplayEntry | null => {
-        if (!r.id || !r.evidenceId || !r.captureEvidence || !r.firstEvidence) return null;
-        let archive;
-        try {
-          archive = evidenceStore.get(r.evidenceId);
-        } catch {
-          unavailable.push({
-            evidenceId: r.evidenceId,
-            reason: 'Archive unavailable; recapture required.'
-          });
-          return null;
-        }
-        const definition = z.object({ rules: ruleSchema.array() }).safeParse(archive.bundle);
-        if (archive.expired || !definition.success) {
-          unavailable.push({
-            evidenceId: r.evidenceId,
-            reason: 'Archive expired or lacks rule definitions; recapture required.'
-          });
-          return null;
-        }
-        return {
-          target: r.id,
-          evidenceId: r.evidenceId,
-          rules: definition.data.rules,
-          firstEvidence: r.firstEvidence,
-          evidence: r.captureEvidence
-        };
-      })
-      .filter((r): r is ReplayEntry => r !== null);
-    writeJson(join(reportsDir, 'rule-replay.json'), {
-      original: replayRules(records),
-      proposed: replayRules(records, proposed),
-      unavailable
-    });
+    const targetIndex = args.indexOf('--replay-target');
+    const target = targetIndex < 0 ? undefined : args[targetIndex + 1];
+    if (targetIndex >= 0 && (!target || !settings.targets.some((item) => item.id === target)))
+      throw new Error('--replay-target requires a configured target ID.');
+    journal = openRuntimeJournal(true);
+    try {
+      const summaryOnly = args.includes('--replay-summary-only');
+      const suffix =
+        target === undefined
+          ? ''
+          : '-' + createHash('sha256').update(target).digest('hex').slice(0, 12);
+      const path = join(reportsDir, `rule-replay${suffix}${summaryOnly ? '-summary' : ''}.json`);
+      const report = await writeRuleReplayReport(
+        path,
+        journal,
+        '1970-01-01',
+        new Date().toISOString(),
+        proposed,
+        (id) => evidenceStore.get(id),
+        { summaryOnly, target }
+      );
+      console.log(
+        `Read-only rule replay: ${report.evaluated} evaluated; ${report.unavailable} unavailable. Report: ${path}`
+      );
+    } finally {
+      await journal.close();
+    }
   }
   async function runReadOnlyCommand() {
-    if (args.includes('--health-snapshot')) {
-      journal = new MonitorJournal(join(monitorDir, 'operations.sqlite'), { readOnly: true });
+    const replayIndex = args.indexOf('--replay-rules');
+    if (replayIndex >= 0) {
       try {
-        writeHealthSnapshot(readState());
+        await replayRuleCommand(replayIndex);
+      } catch (error) {
+        console.error(firstLine(errorMessage(error)));
+        process.exitCode = 1;
+      }
+      return true;
+    }
+    if (args.includes('--replay-summary-only') || args.includes('--replay-target')) {
+      console.error('Replay options require --replay-rules and a proposed rules file.');
+      process.exitCode = 1;
+      return true;
+    }
+    if (args.includes('--dashboard') || args.includes('--replay')) {
+      journal = openRuntimeJournal(true);
+      try {
+        await dashboardReport();
       } finally {
-        journal.close();
+        await journal.close();
+      }
+      return true;
+    }
+    if (args.includes('--health-snapshot')) {
+      journal = openRuntimeJournal(true);
+      try {
+        await writeHealthSnapshot(readState());
+      } finally {
+        await journal.close();
       }
       return true;
     }
     if (args.includes('--doctor')) {
-      journal = new MonitorJournal(join(monitorDir, 'operations.sqlite'), { readOnly: true });
+      journal = openRuntimeJournal(true);
       try {
         const output = {
           components: await localDoctor(),
-          health: writeHealthSnapshot(readState())
+          health: await writeHealthSnapshot(readState())
         };
         writeJson(join(reportsDir, 'doctor.json'), output);
         console.log('Component preflight saved locally; no email sent or history inserted.');
       } finally {
-        journal.close();
+        await journal.close();
       }
       return true;
     }
     return false;
   }
 
-  function dashboardReport() {
+  async function dashboardReport() {
     const until = new Date().toISOString();
     const since = new Date(Date.now() - 7 * 86400000).toISOString();
-    const output = args.includes('--replay')
-      ? journal.checks(since, until)
-      : journal.metrics(since, until);
-    const path = join(
-      reportsDir,
-      args.includes('--replay') ? 'replay-evidence.json' : 'dashboard.json'
-    );
-    writeJson(path, output);
-    console.log(`Local read-only report: ${path}`);
+    if (args.includes('--replay')) {
+      const path = join(reportsDir, 'replay-evidence.json');
+      const count = await exportReplayChecks(journal, since, until, path);
+      console.log(`Local read-only replay export: ${count} checks (${path})`);
+    } else {
+      const path = join(reportsDir, 'dashboard.json');
+      writeJson(path, await journal.metrics(since, until));
+      console.log(`Local read-only report: ${path}`);
+    }
   }
 
-  function readBaseline(target: MonitorTarget) {
-    const revisions = journal.latestBaselines(target.id);
+  async function readBaseline(target: MonitorTarget) {
+    const revisions = await journal.latestBaselines(target.id);
     const prior: Record<string, Observation> = Object.fromEntries(
       revisions
         .filter((r) => r.ruleId !== '__screenshot__')
@@ -1836,13 +1951,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     }
   }
 
-  function applyHistoryOutcome(
+  async function applyHistoryOutcome(
     nextState: MonitorState,
     results: MonitorResult[],
     historyError: string | null,
     earlyError: string | null
   ) {
-    for (const event of journal.events('1970-01-01', new Date().toISOString())) {
+    for (const event of await journal.events('1970-01-01', new Date().toISOString())) {
       const targetState = nextState.targets[event.target];
       if (
         event.kind === 'progress' &&

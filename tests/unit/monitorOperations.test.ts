@@ -256,7 +256,7 @@ describe('period, archival, health and production email assembly', () => {
       journal.close();
     }
   });
-  it('recovers unprojected content with labelled portable images even after a page reverts', () => {
+  it('recovers unprojected content with labelled portable images even after a page reverts', async () => {
     const root = mkdtempSync(join(tmpdir(), 'monitor-mail-'));
     dirs.push(root);
     const store = new EvidenceStore(root),
@@ -289,7 +289,7 @@ describe('period, archival, health and production email assembly', () => {
         now: '2026-10-01T10:00:00Z',
         sendEvents: true
       };
-      expect(projectMonitorMail(journal, options)).toBe(2);
+      expect(await projectMonitorMail(journal, options)).toBe(2);
       expect(journal.unprojectedEvents('email')).toHaveLength(0);
       const mail = JSON.parse(journal.pending()[0].payload) as FrozenMail;
       expect(mail.html).toContain('cid:');
@@ -299,14 +299,14 @@ describe('period, archival, health and production email assembly', () => {
       expect(mail.text).toContain('Rows changed: 1 changed');
       expect(mail.text).toContain('Account\nChanged row');
       expect(mail.html).toContain('Rows changed: 1 changed');
-      expect(projectMonitorMail(journal, options)).toBe(0);
-      expect(projectMonitorMail(journal, { ...options, dailyDate: '2026-10-01' })).toBe(2);
-      expect(projectMonitorMail(journal, { ...options, dailyDate: '2026-10-01' })).toBe(0);
+      expect(await projectMonitorMail(journal, options)).toBe(0);
+      expect(await projectMonitorMail(journal, { ...options, dailyDate: '2026-10-01' })).toBe(2);
+      expect(await projectMonitorMail(journal, { ...options, dailyDate: '2026-10-01' })).toBe(0);
     } finally {
       journal.close();
     }
   });
-  it('puts a colored text diff before coverage without repeating full old and new snapshots', () => {
+  it('puts a colored text diff before coverage without repeating full old and new snapshots', async () => {
     const journal = new MonitorJournal(':memory:');
     try {
       journal.record(sample(), [
@@ -330,7 +330,7 @@ describe('period, archival, health and production email assembly', () => {
         }
       ]);
       expect(
-        projectMonitorMail(journal, {
+        await projectMonitorMail(journal, {
           targets: [{ id: 'example', label: 'Example', url: 'https://example.com' }],
           checks: [sample()],
           recipients: ['one@example.com'],
@@ -387,7 +387,7 @@ describe('period, archival, health and production email assembly', () => {
     expect(diff.html).not.toContain('<old>');
     expect(diff.html).not.toContain('<new>');
   });
-  it('omits repeated coverage only for recipients with a full report delivered within 36 hours', () => {
+  it('omits repeated coverage only for recipients with a full report delivered within 36 hours', async () => {
     const journal = new MonitorJournal(':memory:');
     const recipients = ['one@example.com', 'two@example.com'];
     const options = {
@@ -400,7 +400,7 @@ describe('period, archival, health and production email assembly', () => {
       sendEvents: true
     };
     try {
-      expect(projectMonitorMail(journal, { ...options, dailyDate: '2026-10-01' })).toBe(2);
+      expect(await projectMonitorMail(journal, { ...options, dailyDate: '2026-10-01' })).toBe(2);
       const daily = journal.pending();
       expect((JSON.parse(daily[0].payload) as FrozenMail).fullCoverage).toBe(true);
       const dailyFor = (recipient: string) =>
@@ -420,7 +420,9 @@ describe('period, archival, health and production email assembly', () => {
           }
         }
       ]);
-      expect(projectMonitorMail(journal, { ...options, now: '2026-10-01T11:00:00Z' })).toBe(2);
+      expect(await projectMonitorMail(journal, { ...options, now: '2026-10-01T11:00:00Z' })).toBe(
+        2
+      );
       const changes = journal
         .pending()
         .map((mail) => JSON.parse(mail.payload) as FrozenMail)
@@ -449,7 +451,7 @@ describe('period, archival, health and production email assembly', () => {
         )
       ).toBe('2026-10-01T10:01:00Z');
       expect(
-        projectMonitorMail(journal, {
+        await projectMonitorMail(journal, {
           ...options,
           dailyDate: '2026-10-02',
           now: '2026-10-02T10:00:00Z'
@@ -476,7 +478,7 @@ describe('period, archival, health and production email assembly', () => {
       journal.close();
     }
   });
-  it('does not acknowledge rejected recipients and does not send transient diagnostics urgently', () => {
+  it('does not acknowledge rejected recipients and does not send transient diagnostics urgently', async () => {
     expect(() =>
       verifyAcceptance({ accepted: ['one@example.com'], rejected: [] }, 'one@example.com')
     ).not.toThrow();
@@ -487,7 +489,7 @@ describe('period, archival, health and production email assembly', () => {
     try {
       journal.record(sample({ validated: false, status: 'error', httpStatus: 503 }));
       expect(
-        projectMonitorMail(journal, {
+        await projectMonitorMail(journal, {
           targets: [],
           checks: [sample()],
           recipients: ['one@example.com'],
@@ -524,6 +526,9 @@ describe('period, archival, health and production email assembly', () => {
       }
     };
     expect(coverageDegradation(snapshot)).toEqual(['never: never-validated']);
+    expect(coverageDegradation({ ...snapshot, taskRunning: false })).toEqual([
+      'never: never-validated'
+    ]);
     expect(
       coverageDegradation({
         ...snapshot,
