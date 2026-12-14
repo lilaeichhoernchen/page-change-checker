@@ -3,6 +3,10 @@ import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } fro
 
 import Database from 'better-sqlite3';
 
+import type { JournalTarget } from './journalMetrics.js';
+import { journalMetrics } from './journalMetrics.js';
+import type { CheckPage } from './replayExport.js';
+import { replayPageRows } from './replayExport.js';
 export interface CheckRecord {
   runId: string;
   target: string;
@@ -250,10 +254,7 @@ export class MonitorJournal {
     ).map(decodeBaseline);
   }
 
-  registerTargets(
-    targets: { id: string; label?: string; url?: string; intervalMs: number }[],
-    now = new Date().toISOString()
-  ): void {
+  registerTargets(targets: JournalTarget[], now = new Date().toISOString()): void {
     this.db.transaction(() => {
       const configured = new Set(targets.map((t) => t.id));
       for (const row of this.db.prepare('SELECT target FROM monitor_targets').all() as {
@@ -277,6 +278,21 @@ export class MonitorJournal {
         .prepare('SELECT record FROM monitor_checks WHERE ended >= ? AND ended < ? ORDER BY id')
         .all(since, until) as { record: string }[]
     ).map((row) => JSON.parse(row.record) as CheckRecord);
+  }
+
+  checkPage(since: string, until: string, after: number, target?: string): CheckPage {
+    const scope = target === undefined ? '' : ' AND target=?';
+    const params = target === undefined ? [] : [target];
+    const rows = this.db
+      .prepare(
+        `SELECT id,record FROM monitor_checks
+      WHERE id>? AND ended>=? AND ended<?${scope} ORDER BY id LIMIT ?`
+      )
+      .all(after, since, until, ...params, replayPageRows) as { id: number; record: string }[];
+    return {
+      cursor: rows.at(-1)?.id ?? after,
+      records: rows.map(({ record }) => JSON.parse(record) as CheckRecord)
+    };
   }
 
   /** Period evidence plus the last attempt and validated success of each target.
@@ -424,10 +440,16 @@ export class MonitorJournal {
     ).map((row) => ({ ...row, payload: JSON.parse(row.payload) as unknown }));
   }
 
-  archiveDelivered(before: string, archive: (id: string, payload: string) => string): number {
+  archiveDelivered(
+    before: string,
+    archive: (id: string, payload: string) => string,
+    limit = -1
+  ): number {
     const rows = this.db
-      .prepare('SELECT id,payload FROM monitor_outbox WHERE delivered<? AND payload NOT LIKE ?')
-      .all(before, '{"archive":%') as MailRecord[];
+      .prepare(
+        'SELECT id,payload FROM monitor_outbox WHERE delivered<? AND payload NOT LIKE ? ORDER BY delivered,id LIMIT ?'
+      )
+      .all(before, '{"archive":%', limit) as MailRecord[];
     for (const row of rows) {
       const name = archive(row.id, row.payload);
       this.db
@@ -533,12 +555,12 @@ export class MonitorJournal {
     })();
   }
 
-  backlog(): MailRecord[] {
+  backlog(limit = -1): MailRecord[] {
     return this.db
       .prepare(
-        "SELECT id,payload FROM monitor_spool ORDER BY coalesce(json_extract(payload,'$.observedAt'),created),id"
+        "SELECT id,payload FROM monitor_spool ORDER BY coalesce(json_extract(payload,'$.observedAt'),created),id LIMIT ?"
       )
-      .all() as MailRecord[];
+      .all(limit) as MailRecord[];
   }
 
   acknowledgeStorage(id: string): void {
@@ -582,8 +604,6 @@ export class MonitorJournal {
           target: string;
         }[]);
     const targets = aliases.map(({ target }) => {
-      const rows = checks.filter((c) => c.target === target);
-      const successes = rows.filter((c) => c.validated);
       const latest = this.db
         .prepare(
           'SELECT ended FROM monitor_checks WHERE target=? AND validated=1 AND ended<? ORDER BY ended DESC LIMIT 1'
@@ -603,42 +623,16 @@ export class MonitorJournal {
       const earliest = this.db
         .prepare('SELECT min(started) AS at FROM monitor_checks WHERE target=?')
         .get(target) as { at: string | null };
-      const registered =
-        [configured?.registered, earliest.at]
-          .filter((v): v is string => Boolean(v))
-          .sort((a, b) => a.localeCompare(b))
-          .at(0) ?? since;
       return {
         target,
-        attempts: rows.length,
-        validatedSuccessRate: rows.length ? successes.length / rows.length : null,
+        intervalMs: cadence,
+        registered: configured?.registered ?? null,
+        earliest: earliest.at,
         lastAttempt: lastAttempt?.ended ?? null,
-        lastSuccess: latest?.ended ?? null,
-        sinceLastSuccessMs: latest ? Date.parse(until) - Date.parse(latest.ended) : null,
-        coverageAgeMs: Date.parse(until) - Date.parse(latest?.ended ?? registered),
-        staleAfterMs: Math.max(86400000, cadence * 3),
-        neverSucceeded: !latest,
-        durationMs: rows.reduce(
-          (sum, c) => sum + Date.parse(c.endedAt) - Date.parse(c.startedAt),
-          0
-        ),
-        rejectedCandidates: rows.reduce((sum, c) => sum + c.rejectedCandidates, 0),
-        recoveredRetries: successes.reduce((sum, c) => sum + c.retries, 0)
+        lastSuccess: latest?.ended ?? null
       };
     });
-    return {
-      targets,
-      unsentEvents: this.queueHealth(until).pending,
-      historyBacklog: this.queueHealth(until).historyBacklog,
-      queue: this.queueHealth(until),
-      sustainedDegradation: targets
-        .filter(
-          (t) =>
-            (t.attempts >= 3 && t.validatedSuccessRate !== null && t.validatedSuccessRate < 0.5) ||
-            t.coverageAgeMs > t.staleAfterMs
-        )
-        .map((t) => t.target)
-    };
+    return journalMetrics(targets, checks, this.queueHealth(until), since, until);
   }
 
   close(): void {

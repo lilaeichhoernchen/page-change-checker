@@ -36,6 +36,29 @@ const signature = (n = 0): Signature => ({
   pixels: Buffer.alloc(48, n).toString('base64')
 });
 describe('shared production rule decisions', () => {
+  it('rejects malformed structured captures rather than advancing a baseline', () => {
+    const discussion: MonitorRule = { ...rule, discussionSnapshot: true };
+    const feed: MonitorRule = { ...rule, increasingIdAttribute: 'id' };
+    expect(evaluateEvidence([discussion], evidence('1\nsummary\n{}'))[0].valid).toBe(false);
+    expect(evaluateEvidence([discussion], evidence('plain page text'))[0].valid).toBe(false);
+    expect(evaluateEvidence([feed], evidence('invalid id'))[0].valid).toBe(false);
+    expect(evaluateEvidence([feed], evidence('9007199254740993'))[0].valid).toBe(true);
+  });
+  it('updates discussion bookkeeping without alerting until there is new activity', () => {
+    const discussion: MonitorRule = { ...rule, discussionSnapshot: true };
+    const initial = evidence('0\n0 new posts; 0 new replies\n{"posts":[]}');
+    const baseline = acceptedObservations(confirmEvidence([discussion], initial, initial));
+    const bookkeeping = evidence('0\n0 new posts; 0 new replies\n{"posts":["checked"]}');
+    const noChange = confirmEvidence([discussion], bookkeeping, bookkeeping, baseline)[0];
+    expect(noChange.confirmed).toBe(true);
+    expect(noChange.changed).toBe(false);
+    expect(noChange.observation?.value).toContain('checked');
+    const updated = evidence('1\n0 new posts; 1 new replies\n{"posts":["private-id"]}');
+    const change = confirmEvidence([discussion], updated, updated, baseline)[0];
+    expect(change.changed).toBe(true);
+    expect(change.alert?.observed).toBe('0 new posts; 1 new replies');
+    expect(change.alert?.textDiff).toBeUndefined();
+  });
   it('optionally ignores whitespace rendering while still detecting text changes', () => {
     const textRule: MonitorRule = { ...rule, normalizeWhitespace: true };
     const baseline = acceptedObservations(

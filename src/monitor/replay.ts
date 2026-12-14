@@ -60,8 +60,13 @@ export interface ReplayEntry {
  * validity is not taken from a past check's outcome flag. New uncaptured scopes
  * are explicitly inconclusive, never synthesized from full-page text. */
 export function replayRules(entries: ReplayEntry[], proposed?: MonitorRule[]) {
+  return entries.map(createRuleReplayer(proposed));
+}
+
+/** Reuse the same rolling baseline across every page of an offline replay. */
+export function createRuleReplayer(proposed?: MonitorRule[]) {
   const baselines = new Map<string, Record<string, Observation>>();
-  return entries.map((entry) => {
+  return (entry: ReplayEntry) => {
     const rules = proposed ?? entry.rules;
     const prior = baselines.get(entry.target) ?? {};
     const first = reinputEvidence(entry, rules, entry.firstEvidence),
@@ -76,7 +81,7 @@ export function replayRules(entries: ReplayEntry[], proposed?: MonitorRule[]) {
         : confirmEvidence(rules, first, second, prior);
     baselines.set(entry.target, { ...prior, ...acceptedObservations(decisions) });
     return { target: entry.target, evidenceId: entry.evidenceId, at: entry.evidence.at, decisions };
-  });
+  };
 }
 
 if (process.argv[1]?.replaceAll('\\', '/').endsWith('/monitor/replay.js')) {
@@ -103,7 +108,14 @@ function reinputEvidence(entry: ReplayEntry, rules: MonitorRule[], evidence: Pag
         const scoped = 'selector' in rule;
         const comparable =
           !scoped ||
-          (old && 'selector' in old && old.selector === rule.selector && old.kind === rule.kind);
+          (old &&
+            'selector' in old &&
+            old.selector === rule.selector &&
+            old.kind === rule.kind &&
+            (rule.kind !== 'visibleTextSnapshot' ||
+              (old.kind === 'visibleTextSnapshot' &&
+                Boolean(old.discussionSnapshot) === Boolean(rule.discussionSnapshot) &&
+                old.increasingIdAttribute === rule.increasingIdAttribute)));
         return [
           rule.id,
           comparable

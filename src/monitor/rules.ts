@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { discussionAdditions } from './discussion.js';
 import { pageValidity, ruleVersion } from './journal.js';
 import { semanticRowDiff } from './semantic.js';
 
@@ -64,6 +65,11 @@ export const ruleSchema = z.discriminatedUnion('kind', [
     kind: z.literal('visibleTextSnapshot'),
     selector: z.string().min(1),
     normalizeWhitespace: z.boolean().optional(),
+    discussionSnapshot: z.boolean().optional(),
+    increasingIdAttribute: z
+      .string()
+      .regex(/^[a-zA-Z][\w-]*$/u)
+      .optional(),
     ignoredLines: z.array(z.string()).optional()
   }),
   z.strictObject({
@@ -126,7 +132,8 @@ export interface RuleAlert {
   message: string;
   observed: string;
   fingerprint: string;
-  textDiff?: { oldText: string; newText: string };
+  textDiff?: { oldText: string; newText: string; activity?: true };
+  discussionLinks?: { kind: 'post' | 'reply'; url: string }[];
   rowChanges?: ReturnType<typeof semanticRowDiff>;
 }
 export interface RuleDecision {
@@ -237,6 +244,28 @@ function inputValue(
   if (input?.value === undefined && !input?.signature)
     return { error: 'Required rule input was not captured.' };
   if (rule.kind === 'visibleTextSnapshot' && input.value !== undefined) {
+    if (rule.discussionSnapshot) {
+      const [revision, summary, state, ...extra] = input.value.split('\n');
+      if (!/^(?:0|[1-9]\d*)$/u.test(revision) || !summary || !state || extra.length)
+        return { error: 'Invalid discussion snapshot; baseline retained.' };
+      try {
+        const parsed: unknown = JSON.parse(state);
+        if (
+          !parsed ||
+          typeof parsed !== 'object' ||
+          !('posts' in parsed) ||
+          !Array.isArray(parsed.posts)
+        )
+          return { error: 'Invalid discussion snapshot; baseline retained.' };
+      } catch {
+        return { error: 'Invalid discussion snapshot; baseline retained.' };
+      }
+      return { value: input.value };
+    }
+    if (rule.increasingIdAttribute)
+      return /^\d+$/u.test(input.value)
+        ? { value: input.value }
+        : { error: 'Invalid increasing feed ID; baseline retained.' };
     const value = input.value
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -264,6 +293,8 @@ function observationChanged(
   text: string
 ) {
   if (!previous) return false;
+  if (rule.kind === 'visibleTextSnapshot' && rule.discussionSnapshot)
+    return previous.value.split('\n', 1)[0] !== text.split('\n', 1)[0];
   if (input.signature && previous.signature)
     return compareSignatures(previous.signature, input.signature, visualOptions(rule)).changed;
   return previous.value !== text;
@@ -287,6 +318,8 @@ function observedDescription(
   rows: ReturnType<typeof semanticRowDiff> | undefined,
   text: string
 ) {
+  if (rule.kind === 'visibleTextSnapshot' && rule.discussionSnapshot)
+    return text.split('\n')[1] ?? 'New discussion activity.';
   if (rows)
     return `Container changed: ${rows.added.length} rows added, ${rows.removed.length} removed, ${rows.changed.length} changed; form/text/link changes are included.`;
   if (input.signature) return 'Visible rendering changed.';
@@ -308,7 +341,23 @@ function buildRuleAlert(
     fingerprint: observation.hash
   };
   if (rows) alert.rowChanges = rows;
-  if (previous && (rule.kind === 'visibleTextSnapshot' || rule.kind === 'selectorContentSnapshot'))
+  if (previous && rule.kind === 'visibleTextSnapshot' && rule.discussionSnapshot) {
+    const additions = discussionAdditions(text);
+    if (additions.length) {
+      alert.textDiff = {
+        oldText: '',
+        newText: additions.map(({ kind, text }) => `New ${kind}: ${text}`).join('\n\n'),
+        activity: true
+      };
+      const links = additions.flatMap(({ kind, url }) => (url ? [{ kind, url }] : []));
+      if (links.length) alert.discussionLinks = links;
+    }
+  }
+  if (
+    previous &&
+    ((rule.kind === 'visibleTextSnapshot' && !rule.discussionSnapshot) ||
+      rule.kind === 'selectorContentSnapshot')
+  )
     alert.textDiff = { oldText: previous.value, newText: text };
   return alert;
 }
@@ -336,7 +385,17 @@ export function evaluateEvidence(
         initial,
         rebaselined
       };
-    const text = value.value ?? JSON.stringify(value.signature);
+    const previous = prior?.version === version ? prior : undefined;
+    let text = value.value ?? JSON.stringify(value.signature);
+    if (
+      rule.kind === 'visibleTextSnapshot' &&
+      rule.increasingIdAttribute &&
+      previous &&
+      /^\d+$/u.test(text) &&
+      /^\d+$/u.test(previous.value) &&
+      BigInt(text) < BigInt(previous.value)
+    )
+      text = previous.value;
     const observation: Observation = {
       kind: rule.kind,
       version,
@@ -346,7 +405,6 @@ export function evaluateEvidence(
       capturedAt: evidence.at,
       active: value.active
     };
-    const previous = prior?.version === version ? prior : undefined;
     const different = observationChanged(previous, value, rule, text);
     const active = value.active ?? Boolean(different),
       changed = Boolean(active && (!previous || different));
