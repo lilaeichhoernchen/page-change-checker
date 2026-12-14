@@ -254,6 +254,21 @@ const notificationsSchema = z.strictObject({
 const appConfigSchema = z
   .strictObject({
     databasePath: z.string().min(1).default('data/page-change-checker.sqlite'),
+    databaseBackend: z
+      .discriminatedUnion('type', [
+        z.strictObject({ type: z.literal('sqlite') }),
+        z.strictObject({
+          type: z.literal('postgres'),
+          schema: z.string().regex(/^monitor_cli_[a-z0-9_]{1,48}$/u),
+          host: z.enum(['localhost', '127.0.0.1', '::1']).default('localhost'),
+          port: z.number().int().min(1).max(65535).default(5432),
+          database: z.string().regex(/^[A-Za-z0-9_-]{1,63}$/u),
+          username: z.string().min(1),
+          psqlPath: z.string().min(1),
+          connectTimeoutSeconds: z.number().int().min(1).max(30).default(5)
+        })
+      ])
+      .optional(),
     network: networkSchema.default(networkSchema.parse({})),
     normalize: normalizeSchema.default(normalizeSchema.parse({})),
     retry: retrySchema.default(retrySchema.parse({})),

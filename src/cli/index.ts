@@ -2,14 +2,14 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { Command } from 'commander';
 
-import { scrapeAll } from '../browser/scraper.js';
+import { scrapeWithObservationStore } from '../browser/scraper.js';
 import { acquireFileLock } from '../core/fileLock.js';
 import { createRunLogger, log } from '../core/logger.js';
 import type { LoadedUrl } from '../core/types.js';
-import { MonitorJournal } from '../monitor/journal.js';
-import { deliverCliEvents, recordCliObservation } from '../notifications/durable.js';
+import { deliverCliEvents } from '../notifications/durable.js';
 import { formatResults } from '../reporting/reporter.js';
-import { openDatabase, resolveUrls, seedFromConfig } from '../storage/db.js';
+import type { CliStorage } from '../storage/cliStorage.js';
+import { cliStorageLockPath, openCliStorage } from '../storage/cliStorage.js';
 
 import { loadConfig } from './config.js';
 import { runForever } from './scheduler.js';
@@ -32,11 +32,11 @@ program
   .description('Create or update database rows from the config file')
   .action(async () => {
     const config = await loadConfig(program.opts<{ config: string }>().config);
-    const lock = acquireFileLock(config.databasePath);
+    const lock = acquireFileLock(cliStorageLockPath(config));
     try {
-      const db = openDatabase(config.databasePath);
+      const db = openCliStorage(config);
       try {
-        seedFromConfig(db, config);
+        await db.seed();
       } finally {
         db.close();
       }
@@ -95,7 +95,9 @@ program
       console.log('Config is valid.');
       console.log(`  URLs configured : ${config.urls.length.toString()}`);
       console.log(`  Schedule        : every ${config.schedule.intervalHours.toString()}h`);
-      console.log(`  Database        : ${config.databasePath}`);
+      console.log(
+        `  Database        : ${config.databaseBackend?.type === 'postgres' ? 'PostgreSQL' : config.databasePath}`
+      );
       console.log(
         `  Screenshots     : ${config.screenshot?.onChange ? config.screenshot.dir : 'disabled'}`
       );
@@ -154,9 +156,9 @@ async function runOnce(
   const config = await loadConfig(configPath);
   signal.throwIfAborted();
   const logger = createRunLogger();
-  const lock = acquireFileLock(config.databasePath);
+  const lock = acquireFileLock(cliStorageLockPath(config));
   try {
-    const db = openDatabase(config.databasePath);
+    const db = openCliStorage(config, opts.dryRun === true);
     try {
       await runDatabaseOnce(db, config, opts, logger, signal);
     } finally {
@@ -223,30 +225,24 @@ try {
 }
 
 async function runDatabaseOnce(
-  db: ReturnType<typeof openDatabase>,
+  db: CliStorage,
   config: Awaited<ReturnType<typeof loadConfig>>,
   opts: RunOptions,
   logger: ReturnType<typeof createRunLogger>,
   signal: AbortSignal
 ) {
   if (!opts.dryRun) {
-    seedFromConfig(db, config);
+    await db.seed();
   }
-  let urls = resolveUrls(db, config, {
-    includeUnseeded: opts.dryRun
-  });
+  let urls = await db.resolve(opts.dryRun === true);
   urls = applyUrlFilters(urls, opts);
-  const journal = !opts.dryRun && config.notifications ? new MonitorJournal(db) : null;
+  const journal = db.delivery;
   if (journal && config.notifications)
     await deliverCliEvents(journal, config.notifications, config.network);
-  const results = await scrapeAll(db, config, urls, {
+  const results = await scrapeWithObservationStore(db.observations, config, urls, {
     dryRun: opts.dryRun,
     logger,
-    signal,
-    onObservation:
-      journal && config.notifications
-        ? (result) => recordCliObservation(journal, result, config.notifications!)
-        : undefined
+    signal
   });
   if (opts.json) {
     console.log(JSON.stringify(results, null, 2));

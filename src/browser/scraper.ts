@@ -28,12 +28,9 @@ import type {
   TargetResult,
   UrlScrapeResult
 } from '../core/types.js';
-import {
-  commitScrapeObservation,
-  updateUrlStatus,
-  type ScrapeObservationCommit,
-  type SqliteDatabase
-} from '../storage/db.js';
+import type { ScrapeObservationCommit, SqliteDatabase } from '../storage/db.js';
+import type { ObservationStore } from '../storage/observationStore.js';
+import { sqliteObservationStore } from '../storage/observationStore.js';
 
 import { readElementContent } from './pageReader.js';
 
@@ -146,9 +143,24 @@ export async function scrapeAll(
   options: ScrapeOptions = {}
 ): Promise<UrlScrapeResult[]> {
   throwIfAborted(options.signal);
+  await secureMkdir(dirname(resolve(config.databasePath)));
+  return scrapeWithObservationStore(
+    sqliteObservationStore(db, options.onObservation),
+    config,
+    urls,
+    options
+  );
+}
+
+export async function scrapeWithObservationStore(
+  store: ObservationStore,
+  config: AppConfig,
+  urls: LoadedUrl[],
+  options: Omit<ScrapeOptions, 'onObservation'> = {}
+): Promise<UrlScrapeResult[]> {
+  throwIfAborted(options.signal);
   const logger = options.logger ?? createRunLogger();
   await secureMkdir(resolve(config.browser.userDataDir));
-  await secureMkdir(dirname(resolve(config.databasePath)));
 
   if (config.screenshot?.onChange) {
     await secureMkdir(resolve(config.screenshot.dir));
@@ -162,7 +174,7 @@ export async function scrapeAll(
     [...groupedByOrigin.values()],
     config.concurrency.global,
     async (originUrls) =>
-      scrapeOriginGroup(db, config, originUrls, globalSem, options, progress, logger)
+      scrapeOriginGroup(store, config, originUrls, globalSem, options, progress, logger)
   );
   const byUrl = new Map(originResults.flat().map((result) => [result.url, result]));
   return urls.map((loadedUrl) => {
@@ -175,7 +187,7 @@ export async function scrapeAll(
 }
 
 async function scrapeOriginGroup(
-  db: SqliteDatabase,
+  store: ObservationStore,
   config: AppConfig,
   originUrls: LoadedUrl[],
   globalSem: Semaphore,
@@ -234,19 +246,19 @@ async function scrapeOriginGroup(
           url: sanitizeTargetUrl(loadedUrl.url.url)
         });
 
-        let result = await scrapeWithRetry(db, context, config, loadedUrl, options, logger);
+        let result = await scrapeWithRetry(store, context, config, loadedUrl, options, logger);
 
         if (result.loginNeeded && config.login.interactive) {
           try {
             await waitForInteractiveLogin(context, config, loadedUrl, logger, options.signal);
-            result = await scrapeWithRetry(db, context, config, loadedUrl, options, logger);
+            result = await scrapeWithRetry(store, context, config, loadedUrl, options, logger);
           } catch (error) {
             throwIfAborted(options.signal);
             result = failureResult(loadedUrl, error, result.httpStatus, options, true);
           }
         }
         if (!options.dryRun && (result.error || result.loginNeeded))
-          options.onObservation?.(result);
+          await store.recordDiagnostic(result);
         return result;
       } finally {
         globalSem.release();
@@ -259,7 +271,7 @@ async function scrapeOriginGroup(
 }
 
 async function scrapeWithRetry(
-  db: SqliteDatabase,
+  store: ObservationStore,
   context: BrowserContext,
   config: AppConfig,
   loadedUrl: LoadedUrl,
@@ -272,7 +284,7 @@ async function scrapeWithRetry(
   for (let attempt = 1; attempt <= config.retry.maxAttempts; attempt++) {
     throwIfAborted(options.signal);
     try {
-      return await scrapeOne(db, context, config, loadedUrl, options, logger);
+      return await scrapeOne(store, context, config, loadedUrl, options, logger);
     } catch (error) {
       throwIfAborted(options.signal);
       lastError = error;
@@ -294,13 +306,13 @@ async function scrapeWithRetry(
   }
 
   if (!options.dryRun) {
-    updateUrlStatus(db, loadedUrl.url.id, lastHttpStatus);
+    await store.updateUrlStatus(loadedUrl.url.id, lastHttpStatus);
   }
   return failureResult(loadedUrl, lastError, lastHttpStatus, options);
 }
 
 async function scrapeOne(
-  db: SqliteDatabase,
+  store: ObservationStore,
   context: BrowserContext,
   config: AppConfig,
   loadedUrl: LoadedUrl,
@@ -337,7 +349,7 @@ async function scrapeOne(
       if (loginNeeded) {
         throwIfAborted(options.signal);
         if (!options.dryRun) {
-          commitScrapeObservation(db, {
+          await store.commit({
             urlId: loadedUrl.url.id,
             httpStatus,
             loginChecks: login.updates,
@@ -387,15 +399,14 @@ async function scrapeOne(
       throwIfAborted(options.signal);
       if (!options.dryRun) {
         try {
-          commitScrapeObservation(
-            db,
+          await store.commit(
             {
               urlId: loadedUrl.url.id,
               httpStatus,
               loginChecks: login.updates,
               targets: targets.updates
             },
-            () => options.onObservation?.(result)
+            result
           );
         } catch (error) {
           if (screenshotPath) {

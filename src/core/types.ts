@@ -226,6 +226,18 @@ export interface NotificationsConfig {
 
 export interface AppConfig {
   databasePath: string;
+  databaseBackend?:
+    | { type: 'sqlite' }
+    | {
+        type: 'postgres';
+        schema: string;
+        host: 'localhost' | '127.0.0.1' | '::1';
+        port: number;
+        database: string;
+        username: string;
+        psqlPath: string;
+        connectTimeoutSeconds: number;
+      };
   network: NetworkPolicyConfig;
   browser: BrowserConfig;
   schedule: { intervalHours: number };

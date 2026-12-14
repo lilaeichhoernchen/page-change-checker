@@ -81,6 +81,7 @@ export const monitorSettingsSchema = z
     maximumRunMinutes: z.number().int().min(5).max(120).optional(),
     headless: z.boolean(),
     navigationTimeoutMs: ms.optional(),
+    browserLaunchTimeoutMs: z.number().int().min(5000).max(90000).optional(),
     defaultSettleMs: ms.optional(),
     requiredElementTimeoutMs: ms.optional(),
     loginBootstrapTimeoutMinutes: z.number().int().min(1).max(60).optional(),
@@ -92,6 +93,21 @@ export const monitorSettingsSchema = z
     screenshotMaxAgeDays: z.number().int().positive().optional(),
     evidenceMaxAgeDays: z.number().int().positive().optional(),
     localReportUrl: z.url().optional(),
+    journal: z
+      .discriminatedUnion('backend', [
+        z.strictObject({ backend: z.literal('sqlite') }),
+        z.strictObject({
+          backend: z.literal('postgres'),
+          schema: z.string().regex(/^monitor_[a-z0-9_]{1,55}$/u),
+          host: z.enum(['localhost', '127.0.0.1', '::1']),
+          port: z.number().int().min(1).max(65535),
+          database: z.string().min(1),
+          username: z.string().min(1),
+          psqlPath: z.string().min(1),
+          connectTimeoutSeconds: z.number().int().min(1).max(30)
+        })
+      ])
+      .optional(),
     metricHistory: z
       .strictObject({
         enabled: z.boolean(),

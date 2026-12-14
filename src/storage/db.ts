@@ -204,6 +204,16 @@ function effectiveNormalize(appConfig: AppConfig, selectorConfig: SelectorConfig
     : { ...appConfig.normalize };
 }
 
+export function initialSelectorContent(config: AppConfig, selector: SelectorConfig): string | null {
+  return selector.initialLastContent == null
+    ? null
+    : processContent(
+        selector.initialLastContent,
+        effectiveNormalize(config, selector),
+        selector.ignorePatterns ?? []
+      );
+}
+
 export function seedFromConfig(db: SqliteDatabase, config: AppConfig): void {
   const tx = db.transaction(() => {
     // Configuration is authoritative. Missing URLs/targets are disabled before
@@ -351,7 +361,22 @@ export function resolveUrls(
   config: AppConfig,
   options: { includeUnseeded?: boolean } = {}
 ): LoadedUrl[] {
-  const loadedByUrl = new Map(loadUrls(db, false).map((loaded) => [loaded.url.url, loaded]));
+  return resolveStoredUrls(loadUrls(db, false), config, options);
+}
+
+export type StoredUrl = {
+  url: UrlRecord;
+  targets: WatchTargetRecord[];
+  loginChecks: LoginCheckRecord[];
+};
+
+/** Configuration/baseline resolution is independent of the database driver. */
+export function resolveStoredUrls(
+  stored: StoredUrl[],
+  config: AppConfig,
+  options: { includeUnseeded?: boolean } = {}
+): LoadedUrl[] {
+  const loadedByUrl = new Map(stored.map((loaded) => [loaded.url.url, loaded]));
   let syntheticId = -1;
 
   return config.urls.flatMap((urlCfg) => {
@@ -369,8 +394,6 @@ export function resolveUrls(
           enabled: 1,
           tags: null
         },
-        tags: [],
-        overrides: null,
         targets: [],
         loginChecks: []
       };
@@ -541,20 +564,13 @@ function seedSelectors(
   selectors: SelectorConfig[]
 ) {
   for (const selector of selectors) {
-    const norm = effectiveNormalize(config, selector);
-    const ignore = selector.ignorePatterns ?? [];
-    const initialContent =
-      selector.initialLastContent == null
-        ? null
-        : processContent(selector.initialLastContent, norm, ignore);
-
     upsertTarget.get({
       urlId,
       name: selector.name ?? null,
       cssPath: selector.cssPath,
       elementIndex: selector.elementIndex,
       compareMode: selector.compareMode,
-      lastContent: initialContent,
+      lastContent: initialSelectorContent(config, selector),
       enabled: selector.enabled ? 1 : 0
     });
   }

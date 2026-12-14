@@ -7,6 +7,27 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadConfig, parseConfig } from '../../src/cli/config.js';
 
 describe('parseConfig', () => {
+  it('requires a separate local schema and a literal database name for PostgreSQL', () => {
+    const databaseBackend = {
+      type: 'postgres',
+      schema: 'monitor_cli_example',
+      database: 'example',
+      username: 'example',
+      psqlPath: 'psql'
+    };
+    expect(parseConfig({ databaseBackend }).databaseBackend).toMatchObject({
+      type: 'postgres',
+      host: 'localhost',
+      port: 5432
+    });
+    for (const invalid of [
+      { host: 'db.example.test' },
+      { schema: 'monitor_cutover_existing' },
+      { database: 'host=db.example.test dbname=example' },
+      { password: 'not-supported' }
+    ])
+      expect(() => parseConfig({ databaseBackend: { ...databaseBackend, ...invalid } })).toThrow();
+  });
   it('applies defaults and validates selector configuration', () => {
     const config = parseConfig({
       urls: [

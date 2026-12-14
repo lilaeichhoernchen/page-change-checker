@@ -4,6 +4,9 @@ import { NetworkGuard } from '../core/networkPolicy.js';
 import type { NetworkPolicyConfig, NotificationsConfig, UrlScrapeResult } from '../core/types.js';
 import { drainOutbox } from '../monitor/delivery.js';
 import type { MonitorJournal } from '../monitor/journal.js';
+import type { AsyncCompatible } from '../monitor/mailJournal.js';
+import type { OutboxQueue } from '../monitor/outboxQueue.js';
+import type { ObservationNotification } from '../storage/observationStore.js';
 
 import { prepareNotificationResults } from './content.js';
 import { sendEmail } from './email.js';
@@ -47,6 +50,14 @@ export function recordCliObservation(
   result: UrlScrapeResult,
   config: NotificationsConfig
 ) {
+  const { check, events } = describeCliObservation(result, config);
+  journal.record(check, events);
+}
+
+export function describeCliObservation(
+  result: UrlScrapeResult,
+  config: NotificationsConfig
+): ObservationNotification {
   const changed = result.targets.some((target) => target.changed);
   const at = new Date().toISOString(),
     id = randomUUID();
@@ -60,8 +71,8 @@ export function recordCliObservation(
   if (result.error || result.loginNeeded) status = 'error';
   let authentication = result.loginChecks.length ? 'validated' : 'not-required';
   if (result.loginNeeded) authentication = 'unverified';
-  journal.record(
-    {
+  return {
+    check: {
       runId: id,
       target: identity(result.url),
       startedAt: at,
@@ -77,20 +88,24 @@ export function recordCliObservation(
       rejectedCandidates: 0,
       payload: result
     },
-    (changed || !config.onlyChanges) && envelope.destinations.length
-      ? [{ id, target: identity(result.url), at, kind: 'content', payload: envelope }]
-      : []
-  );
+    events:
+      (changed || !config.onlyChanges) && envelope.destinations.length
+        ? [{ id, target: identity(result.url), at, kind: 'content', payload: envelope }]
+        : []
+  };
 }
 
 /** Reconstruct missing queue projections even if the current page has reverted. */
+export type CliDeliveryJournal = OutboxQueue &
+  AsyncCompatible<Pick<MonitorJournal, 'unprojectedEvents' | 'projectDestinations'>>;
+
 export async function deliverCliEvents(
-  journal: MonitorJournal,
+  journal: CliDeliveryJournal,
   config: NotificationsConfig,
   network: NetworkPolicyConfig
 ) {
   const groups = new Map<string, { ids: string[]; envelope: Envelope; destination: Destination }>();
-  for (const event of journal.unprojectedEvents('cli')) {
+  for (const event of await journal.unprojectedEvents('cli')) {
     const envelope = event.payload as Envelope;
     if (!envelope.destinations) continue;
     for (const destination of envelope.destinations) {
@@ -108,7 +123,7 @@ export async function deliverCliEvents(
     }
   }
   // Projection and routing are one transaction; a restart cannot split recipients.
-  journal.projectDestinations(
+  await journal.projectDestinations(
     [...groups.values()].map(({ ids, envelope, destination }) => ({
       id: `cli:${identity([destination.key, ids])}`,
       payload: { ...envelope, destination },

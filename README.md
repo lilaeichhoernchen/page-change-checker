@@ -261,6 +261,7 @@ Copy `config.example.json` to `config.json` and edit it. The file is validated o
 | Key                              | Type       | Default                             | Description                                                                         |
 | -------------------------------- | ---------- | ----------------------------------- | ----------------------------------------------------------------------------------- |
 | `databasePath`                   | `string`   | `"data/page-change-checker.sqlite"` | Path to the SQLite database file. Created automatically on first run.               |
+| `databaseBackend`                | `object`   | SQLite when omitted                 | Selects SQLite or a dedicated local PostgreSQL CLI schema.                          |
 | `network.allowPrivateAddresses`  | `boolean`  | `false`                             | Permit private/reserved destinations. Enable only for intentional local monitoring. |
 | `network.allowedHosts`           | `string[]` | `[]`                                | Exact or `*.example.com` hosts allowed to bypass private-address blocking.          |
 | `normalize.trimWhitespace`       | `boolean`  | `true`                              | Strip leading/trailing whitespace from extracted content before comparing.          |
@@ -289,6 +290,26 @@ Copy `config.example.json` to `config.json` and edit it. The file is validated o
 | `notifications.webhooks`         | array      | `[]`                                | List of webhook endpoints (Slack, Discord, Teams, or generic JSON).                 |
 | `notifications.telegram`         | object     | —                                   | Telegram bot settings. Set `enabled: true` to activate.                             |
 | `urls`                           | array      | —                                   | List of pages to monitor. See table below.                                          |
+
+### PostgreSQL CLI storage
+
+The CLI uses SQLite unless you add a `databaseBackend` object like this to your configuration:
+
+```json
+{
+  "databaseBackend": {
+    "type": "postgres",
+    "schema": "monitor_cli_example",
+    "host": "localhost",
+    "port": 5432,
+    "database": "example_db",
+    "username": "example_user",
+    "psqlPath": "psql"
+  }
+}
+```
+
+Use your local PostgreSQL connection settings and configure authentication through libpq, for example with a password file. Do not put the database password in the CLI configuration. Run the CLI's `seed` command to initialize the dedicated schema. With PostgreSQL selected, the CLI does not open or fall back to SQLite. Selecting a fresh PostgreSQL schema does not import historical SQLite baselines or queued notifications.
 
 ### `browser` options
 
