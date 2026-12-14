@@ -68,7 +68,10 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
+          # Derive the SonarCloud project from the repository owner so forks scan their own project.
           args: >-
+            -Dsonar.organization=${{ github.repository_owner }}
+            -Dsonar.projectKey=${{ github.repository_owner }}_page-change-checker
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
 
