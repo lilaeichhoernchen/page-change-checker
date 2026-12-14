@@ -1,0 +1,19 @@
+{
+  "databasePath": "data/discord-example.sqlite",
+  "browser": { "headless": false, "userDataDir": "data/discord-example-browser" },
+  "login": { "interactive": true },
+  "urls": [
+    {
+      "enabled": false,
+      "url": "https://example.com/channels/SERVER_ID/CHANNEL_ID",
+      "loginChecks": [{ "cssPath": "[id^='chat-messages-CHANNEL_ID-']" }],
+      "selectors": [
+        {
+          "name": "Latest rendered message body",
+          "cssPath": "[id^='chat-messages-CHANNEL_ID-']:nth-last-child(1 of [id^='chat-messages-CHANNEL_ID-']) [id^='message-content-']",
+          "waitForSelector": "[id^='chat-messages-CHANNEL_ID-']"
+        }
+      ]
+    }
+  ]
+}

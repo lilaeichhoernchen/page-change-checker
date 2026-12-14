@@ -1,0 +1,19 @@
+{
+  "databasePath": "data/substack-example.sqlite",
+  "browser": { "headless": false, "userDataDir": "data/substack-example-browser" },
+  "login": { "interactive": true },
+  "urls": [
+    {
+      "enabled": false,
+      "url": "https://example.com/p/POST_SLUG/comments",
+      "loginChecks": [{ "cssPath": "main" }],
+      "selectors": [
+        {
+          "name": "Rendered discussion text",
+          "cssPath": "DISCUSSION_CONTAINER_SELECTOR",
+          "waitForSelector": "DISCUSSION_CONTAINER_SELECTOR"
+        }
+      ]
+    }
+  ]
+}
