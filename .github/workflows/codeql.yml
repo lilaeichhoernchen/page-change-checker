@@ -50,7 +50,7 @@ jobs:
       - name: Install dependencies
         env:
           HUSKY: 0
-        run: npm ci --engine-strict
+        run: npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
 
       - name: Build TypeScript
         run: npm run build

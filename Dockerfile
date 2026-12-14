@@ -9,7 +9,7 @@ WORKDIR /app
 ENV HUSKY=0
 
 COPY package*.json ./
-RUN npm ci --engine-strict
+RUN npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
 
 COPY tsconfig.json ./
 COPY src/ ./src/

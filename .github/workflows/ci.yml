@@ -41,7 +41,7 @@ jobs:
       - name: Install dependencies
         env:
           HUSKY: 0
-        run: npm ci --engine-strict
+        run: npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
 
       - name: Check CI configuration
         run: npm run check:ci
@@ -88,7 +88,7 @@ jobs:
       - name: Install dependencies
         env:
           HUSKY: 0
-        run: npm ci --engine-strict
+        run: npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
       - name: Build
         run: npm run build
       - name: Install Chromium for production-path regressions
@@ -107,7 +107,7 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
         options: >-
@@ -127,11 +127,10 @@ jobs:
       - name: Install dependencies
         env:
           HUSKY: 0
-        run: npm ci --engine-strict
+        run: npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
       - name: Exercise PostgreSQL rollback and retry
         env:
           PCC_TEST_PSQL: psql
-          PGPASSWORD: synthetic-ci-only
         run: npx vitest run tests/integration/monitorPostgres.test.ts
 
   docker:
@@ -151,6 +150,6 @@ jobs:
       - name: Install check tooling
         env:
           HUSKY: 0
-        run: npm ci --engine-strict
+        run: npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
       - name: Exercise shared container checks
         run: npm run check:docker

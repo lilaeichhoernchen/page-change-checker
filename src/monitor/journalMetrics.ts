@@ -35,7 +35,9 @@ export function journalMetrics(
       const rows = grouped.get(target) ?? [];
       const successes = rows.filter((c) => c.validated);
       const coverageStart =
-        [registered, earliest].filter((v): v is string => Boolean(v)).sort()[0] ?? since;
+        [registered, earliest]
+          .filter((v): v is string => Boolean(v))
+          .sort((a, b) => (a < b ? -1 : Number(a > b)))[0] ?? since;
       return {
         target,
         attempts: rows.length,

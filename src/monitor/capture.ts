@@ -439,7 +439,13 @@ async function readTextSnapshot(
     return matches.first().innerText({ timeout: options.timeoutMs ?? 30000 });
   const ids = await matches.evaluateAll(
     (nodes, attribute) =>
-      nodes.map((node) => node.getAttribute(attribute)?.match(/\d+$/u)?.[0] ?? ''),
+      nodes.map((node) => {
+        const value = node.getAttribute(attribute) ?? '';
+        let start = value.length;
+        while (start > 0 && value.charCodeAt(start - 1) >= 48 && value.charCodeAt(start - 1) <= 57)
+          start--;
+        return value.slice(start);
+      }),
     rule.increasingIdAttribute
   );
   if (!ids.length || ids.some((id) => !id)) throw new Error('Required feed IDs were not available');

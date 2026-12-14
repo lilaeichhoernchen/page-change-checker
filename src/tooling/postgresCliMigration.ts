@@ -56,7 +56,12 @@ export async function importLegacyCli(
   if (hasLedger) throw new Error('Legacy CLI import cannot migrate a notification ledger');
   let setup = '';
   await setupPostgresCliSchema(schema, (statement) => {
-    setup = /^BEGIN;\n([\s\S]*)\n\s*COMMIT;$/u.exec(statement)?.[1] ?? '';
+    const prefix = 'BEGIN;\n',
+      suffix = 'COMMIT;';
+    setup =
+      statement.startsWith(prefix) && statement.endsWith(suffix)
+        ? statement.slice(prefix.length, -suffix.length).trimEnd()
+        : '';
     if (!setup) throw new Error('Expected transactional CLI schema setup');
     return Promise.resolve('');
   });

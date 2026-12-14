@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 
 import { pageValidity, ruleVersion } from './journal.js';
 import type { CheckRecord } from './journal.js';
@@ -84,12 +85,22 @@ export function createRuleReplayer(proposed?: MonitorRule[]) {
   };
 }
 
+/** Replay inputs must live under the working directory (e.g. data/local-monitor). */
+export function workspaceFile(path: string, root = process.cwd()): string {
+  const base = resolve(root),
+    target = resolve(base, path),
+    rel = relative(base, target);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel))
+    throw new Error('Replay files must be inside the working directory');
+  return target;
+}
+
 if (process.argv[1]?.replaceAll('\\', '/').endsWith('/monitor/replay.js')) {
   const [, , evidencePath, filterPath] = process.argv;
   if (!evidencePath || !filterPath)
     throw new Error('Usage: node dist/src/monitor/replay.js evidence.json filter.json');
-  const checks = JSON.parse(readFileSync(evidencePath, 'utf8')) as CheckRecord[];
-  const filter = JSON.parse(readFileSync(filterPath, 'utf8')) as ReplayFilter;
+  const checks = JSON.parse(readFileSync(workspaceFile(evidencePath), 'utf8')) as CheckRecord[];
+  const filter = JSON.parse(readFileSync(workspaceFile(filterPath), 'utf8')) as ReplayFilter;
   if (
     !Array.isArray(checks) ||
     !Array.isArray(filter.ignoredLines) ||
