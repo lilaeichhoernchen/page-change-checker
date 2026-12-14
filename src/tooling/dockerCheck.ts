@@ -1,11 +1,12 @@
-import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { runPathTool } from './pathTool.js';
 
 export type DockerRun = (args: string[]) => string;
 export function checkDocker(
   run: DockerRun = (args) =>
-    execFileSync('docker', args, {
+    runPathTool('docker', args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'inherit'],
       timeout: 600000

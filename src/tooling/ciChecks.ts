@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,6 +6,8 @@ import { parseDocument } from 'yaml';
 import { z } from 'zod';
 
 import { parseConfig } from '../cli/config.js';
+
+import { runPathTool } from './pathTool.js';
 
 const manifest = z.object({
   name: z.string(),
@@ -70,7 +71,7 @@ export function checkNodeVersion(version: string) {
 }
 export function checkCiConfiguration(root = process.cwd()) {
   checkNodeVersion(process.versions.node);
-  const paths = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
+  const paths = runPathTool('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
     .split('\0')
     .filter(Boolean);
   checkPaths(paths);

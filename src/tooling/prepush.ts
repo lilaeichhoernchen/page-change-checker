@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
 import { checkNodeVersion } from './ciChecks.js';
+import { runPathTool } from './pathTool.js';
 import { checkPublicationHistory } from './publication.js';
 import { checkSonarCloudAuth } from './sonarAuth.js';
 
@@ -103,7 +104,7 @@ export function removeSnapshot(root: string, snapshot: string) {
 }
 export function dockerAvailable(env: NodeJS.ProcessEnv) {
   try {
-    execFileSync('docker', ['info', '--format', '{{.ServerVersion}}'], {
+    runPathTool('docker', ['info', '--format', '{{.ServerVersion}}'], {
       env,
       stdio: 'pipe',
       timeout: 15000,
@@ -150,7 +151,7 @@ export const prepushDependencies = {
   cleanup: removeSnapshot,
   auth: checkSonarCloudAuth,
   diff: (root: string, sha: string) =>
-    execFileSync('git', ['show', '--format=', '--check', sha], { cwd: root, stdio: 'inherit' })
+    runPathTool('git', ['show', '--format=', '--check', sha], { cwd: root, stdio: 'inherit' })
 };
 export async function runPrepush(
   sha: string,
@@ -210,10 +211,10 @@ export async function runPrepush(
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const root = runPathTool('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   const sha = process.argv.includes('--hook')
     ? pushCommit(readFileSync(0, 'utf8'))
-    : execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    : runPathTool('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const npmCli = process.env.npm_execpath;
   if (!npmCli) throw new Error('Run this check through npm run prepush');
   if (sha) await runPrepush(sha, root, npmCli);

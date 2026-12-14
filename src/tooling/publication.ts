@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { z } from 'zod';
+
+import { runPathTool } from './pathTool.js';
 
 const policySchema = z.object({ forbidden: z.array(z.string().min(1)).default([]) });
 export interface PublicationPolicy {
@@ -29,7 +30,7 @@ const allowedHosts = new Set([
   'www.typescriptlang.org',
   'www.w3.org',
   'www.apple.com',
-  '8.8.8.8'
+  '8.8.8.8' // NOSONAR(typescript:S1313) allowlisted documentation host, never contacted
 ]);
 function reservedHost(host: string) {
   return (
@@ -91,7 +92,7 @@ export function loadPublicationPolicy(path: string): PublicationPolicy {
 export function checkPublication(staged = false, root = process.cwd()) {
   const git = (args: string[]) => {
     try {
-      return execFileSync('git', args, {
+      return runPathTool('git', args, {
         cwd: root,
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
@@ -140,7 +141,7 @@ export function checkPublicationHistory(
   );
   const git = (args: string[], input?: string) => {
     try {
-      return execFileSync('git', args, {
+      return runPathTool('git', args, {
         cwd: root,
         input,
         maxBuffer: 64 * 1024 * 1024,
