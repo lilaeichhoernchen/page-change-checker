@@ -182,19 +182,19 @@ describe('MQTT encoding', () => {
   });
 
   it('parses broker URLs', () => {
-    expect(parseBrokerUrl('mqtt://broker.local')).toEqual({
-      host: 'broker.local',
+    expect(parseBrokerUrl('mqtt://broker.example')).toEqual({
+      host: 'broker.example',
       port: 1883,
       tls: false
     });
-    expect(parseBrokerUrl('mqtts://broker.local')).toEqual({
-      host: 'broker.local',
+    expect(parseBrokerUrl('mqtts://broker.example')).toEqual({
+      host: 'broker.example',
       port: 8883,
       tls: true
     });
     expect(parseBrokerUrl('mqtt://[::1]:1999')).toEqual({ host: '::1', port: 1999, tls: false });
-    expect(() => parseBrokerUrl('http://broker.local')).toThrow('mqtt://');
-    expect(() => parseBrokerUrl('mqtt://u:p@broker.local')).toThrow('credentials');
+    expect(() => parseBrokerUrl('http://broker.example')).toThrow('mqtt://');
+    expect(() => parseBrokerUrl('mqtt://u:p@broker.example')).toThrow('credentials');
   });
 
   it('serializes only changed pages into the JSON payload', () => {
